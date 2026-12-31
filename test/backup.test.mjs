@@ -209,3 +209,98 @@ test('authentication failures never echo credentials or GitHub response bodies',
   t.mock.method(globalThis,'fetch',async()=>new Response(token,{status:401}));
   await assert.rejects(verifyBackup(token),err=>!err.message.includes(token)&&/权限/.test(err.message));
 });
+
+test('configured 53-round game with 26 full canvases fits one backup and verifies every new field',async t=>{
+  mockRepo(t);
+  const game=newGame(1700000000010);
+  let now=game.startAt;
+  const send=(side,type,data={})=>act(game,side,{type,...data},now+=200);
+  const rules={rounds:[20,3,5,3,12,10],memorySize:12,memorySeconds:30,shots:10,speeds:[0,1,2]};
+  send(0,'configure',{review:{rules,words:[],
+    customWords:Array.from({length:20},(_,i)=>({word:'私藏画题'+i,hint:'测试提示'+i})),
+    cases:Array.from({length:12},(_,index)=>({index,questions:[0,1,2,3,4,5]}))}});
+  const {maxStrokes,maxPoints}=game.rules;
+  const draw=side=>{
+    let left=maxPoints;
+    for(let n=maxStrokes;n>0;n--) {
+      const points=Array.from({length:Math.floor(left/n)},()=>[600,420]);
+      send(side,'stroke',{stroke:{color:'#24284a',width:18,points}});
+      left-=points.length;
+    }
+  };
+  while(game.phase!=='end') {
+    if(game.phase!=='play') {
+      for(const i of [0,1])send(i,'ready',game.phase==='lobby'?{lots:lots(i)}:{});
+      continue;
+    }
+    const c=game.current;
+    switch(game.stage) {
+      case 0:
+        draw(c.drawer);
+        send(1-c.drawer,'guess',{text:c.word});
+        break;
+      case 1:
+        for(const i of [0,1]) {draw(i);send(i,'submit');}
+        break;
+      case 2:
+        now=c.revealUntil;
+        for(const i of [0,1])send(i,'memory',{answers:c.items});
+        break;
+      case 3:
+        for(const i of [0,1]) for(let n=0;n<rules.shots;n++)send(i,'shoot',{angle:i?90:0,speed:n%3});
+        break;
+      case 4:
+        for(const i of [0,1])send(i,'alibi',{answers:[0,1,2,3,2,i]});
+        break;
+      case 5:
+        send(c.lot.author,'bid',{amount:2});
+        if(game.round===0)assert.ok(!JSON.stringify(archiveOnly({game,names})).includes(c.lot.name));
+        send(1-c.lot.author,'bid',{amount:game.round%2?1:2});
+        break;
+    }
+  }
+  game.photos=['NEVER-IN-ARCHIVE'];
+  game.rules.photos=game.photos;
+  const run={game,names};
+  const raw=JSON.stringify(archiveOnly(run));
+  const bytes=Buffer.byteLength(raw);
+  t.diagnostic('Full 53-round archive size in bytes: '+bytes);
+  assert.ok(bytes<970000);
+  assert.ok(!/NEVER-IN-ARCHIVE|photos|review|customWords/.test(raw));
+  const {path}=await saveBackup(token,run);
+  const restored=await loadBackup(token,path);
+  assert.ok(JSON.stringify(restored)===raw);
+  const saved=restored.game;
+  assert.deepEqual(saved.rules,{...rules,maxStrokes,maxPoints});
+  assert.equal(saved.version,3);
+  assert.equal(saved.history.length,53);
+  assert.ok(saved.history.every(row=>row.roundCount===rules.rounds[row.stage]&&row.version===3));
+  assert.equal(saved.history.filter(row=>row.winner!=null).length,5);
+  const shot=saved.history.find(r=>r.stage===3).shots[1][2];
+  assert.equal(shot.reward,0);
+  shot.reward=8;
+  assert.throws(()=>archiveOnly(restored));
+  shot.reward=0;
+  const lot=saved.history.at(-1);
+  lot.buyer=lot.author;
+  assert.throws(()=>archiveOnly(restored));
+  lot.buyer=1-lot.author;
+  saved.rules.rounds[2]=4;
+  assert.throws(()=>archiveOnly(restored));
+});
+
+test('a single non-drawing game can skip earlier stages and omit auction entirely',()=>{
+  const game=newGame(1700000000020);
+  const rules={rounds:[0,0,0,0,1,0],memorySize:6,memorySeconds:10,shots:1,speeds:[2]};
+  move(game,0,{type:'configure',review:{rules,cases:[{index:1,questions:[2]}]}});
+  for(const side of [0,1])move(game,side,{type:'ready',lots:[]});
+  for(const side of [0,1])move(game,side,{type:'alibi',answers:[0]});
+  next(game);
+  const saved=archiveOnly({game,names}).game;
+  assert.equal(saved.phase,'end');
+  assert.equal(saved.history.length,1);
+  assert.equal(saved.history[0].stage,4);
+  assert.equal(saved.history[0].questions.length,1);
+  assert.ok(saved.history[0].title);
+  assert.equal(saved.lotCount,0);
+});

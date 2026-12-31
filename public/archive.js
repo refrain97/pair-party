@@ -1,9 +1,12 @@
-import { paintStroke, hoopSvg } from './play.js?v=2'
+import { paintStroke, hoopSvg } from './play.js?v=3'
 import { zipSync, strToU8 } from './fflate.js'
-import { archiveOnly } from './backup.js?v=2'
+import { archiveOnly } from './backup.js?v=3'
+import { memoryTile, tileName } from './tiles.js?v=3'
 
 const TITLES = ['你画我猜', '盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会']
 const PAIR = [0, 1]
+const speedLabels = ['慢速','常速','快速']
+const tileList = items => items.map(tileName).join(' ')
 const esc = text => String(text ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[c]))
@@ -24,10 +27,14 @@ const sign = n => n > 0 ? '+' + n : String(n)
 const sum = (rows, side) => rows.reduce((n, row) => n + row.delta[side], 0)
 const pair = (values, names, format = String) =>
   PAIR.map(i => names[i] + ' ' + format(values[i])).join('　·　')
-const payment = (row, names) => row.winner == null
-  ? (row.bids[0] === 0 ? '无人出价' : '同价流拍')
-  : names[row.winner] + ' 以 ' + row.bids[row.winner] + ' 金币拍下' +
+function payment(row,names) {
+  if (row.winner == null) {
+    if (row.version === 3) return row.bids[row.buyer] ? '未达底价，流拍' : '买方未出价'
+    return row.bids[0] === 0 ? '无人出价' : '同价流拍'
+  }
+  return names[row.winner] + ' 以 ' + row.bids[row.winner] + ' 金币拍下' +
     (row.lot.author == null ? '' : '，由' + names[1 - row.winner] + '兑现')
+}
 const fileDate = at => date(at).replaceAll('.', '') + '-' + time(at).replace(':', '')
 const ink = '#24284a'
 const bg = '#fffefa'
@@ -46,15 +53,17 @@ function memory(run, fallbackNames) {
     for (const side of row.stage === 0 ? [row.drawer] : PAIR) {
       const label = row.stage === 0 ? '你画我猜 · ' + row.word : '盲画肖像 · ' + names[1 - side]
       pictures.push({
-        row, side, label, file: TITLES[row.stage] + '-' + (side + 1) + '.png',
+        row, side, label, file: TITLES[row.stage] + '-' +
+          (row.version === 3 ? '第' + pad(row.round + 1) + '轮-' : '') + (side + 1) + '.png',
         strokes: row.stage === 0 ? row.strokes : row.strokes[side]
       })
     }
   }
-  return { names, history, pictures, start, ended, coins, lotCount: safe?.lotCount ?? 6 }
+  const rounds = safe?.rules?.rounds || [2,1,1,1,1,safe?.lotCount ?? 6]
+  return { names, history, pictures, start, ended, coins, rounds, lotCount: rounds[5], safe }
 }
 
-function textNotes({ names, history, start, ended, coins, pictures }) {
+function textNotes({ names, history, start, ended, coins, pictures, safe }) {
   const lines = [
     '双人游乐社　·　' + names.join(' 与 '),
     date(start) + '　' + time(start) + (ended ? ' 开场，共 ' + duration(ended - start) : ' 开场，连载中'),
@@ -62,23 +71,30 @@ function textNotes({ names, history, start, ended, coins, pictures }) {
     '记录按揭晓顺序排列，时间为导出设备的本地时间。原始毫秒时间戳、画笔坐标、投篮角度与出价见「对局记录.json」。',
     '画板尺寸为 600 × 420，投篮角度以正上方为 0°。'
   ]
+  if (safe.rules) {
+    lines.push('本局设置　' + safe.rules.rounds.flatMap((n,i)=>n?[TITLES[i] + ' ' + n + ' 轮']:[]).join('　'))
+    if (safe.rules.rounds[2]) lines.push('每轮记忆 ' + safe.rules.memorySize + ' 件物品，用时 ' + safe.rules.memorySeconds + ' 秒。私人照片只记录编号。')
+  }
   for (const row of history) {
     const { stage, round, startedAt, endedAt, delta } = row
     lines.push('', '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
-      pad(stage + 1) + '　' + TITLES[stage] + ([0, 5].includes(stage) ? '　第' + (round + 1) + '轮' : ''),
+      pad(stage + 1) + '　' + TITLES[stage] + (row.roundCount > 1 || [0, 5].includes(stage) ? '　第' + (round + 1) + '轮' : ''),
       time(startedAt) + ' — ' + time(endedAt) + '　' + duration(endedAt - startedAt), '')
     if (stage === 0) {
       lines.push(names[row.drawer] + ' 画「' + row.word + '」，' + names[1 - row.drawer] + (row.solved ? ' 猜中了' : ' 未猜中'))
+      if (row.hint) lines.push('提示　' + row.hint)
       row.guesses.forEach(g => lines.push('　' + duration(g.at - startedAt) + '　' + g.text))
     } else if (stage === 1) {
       lines.push('两人各画了一幅对方的肖像。')
     } else if (stage === 2) {
-      lines.push('橱窗里的物品　' + row.items.join(' '))
-      PAIR.forEach(i => lines.push(names[i] + '　' + row.scores[i] + '/8　' + row.answers[i].join(' ')))
+      lines.push('橱窗里的物品　' + tileList(row.items))
+      PAIR.forEach(i => lines.push(names[i] + '　' + row.scores[i] + '/' + row.items.length + '　' + tileList(row.answers[i])))
     } else if (stage === 3) {
-      PAIR.forEach(i => lines.push(names[i] + '　' + row.scores[i] + '/3　' +
-        row.shots[i].map(s => Math.round(s.angle) + '° ' + (s.hit ? '命中' : '未中')).join('　')))
+      PAIR.forEach(i => lines.push(names[i] + '　' + row.scores[i] + '/' + row.shots[i].length + '　' +
+        row.shots[i].map(s => Math.round(s.angle) + '° ' + (s.hit ? '命中' : '未中') +
+          (s.speed == null ? '' : ' ' + speedLabels[s.speed] + ' +' + s.reward)).join('　')))
     } else if (stage === 4) {
+      if (row.title) lines.push(row.title)
       lines.push(row.story, '相同口供 ' + row.matches + '/' + row.questions.length)
       row.questions.forEach((q, j) => {
         lines.push('', (j + 1) + '. ' + q.text)
@@ -87,7 +103,8 @@ function textNotes({ names, history, start, ended, coins, pictures }) {
     } else {
       lines.push(row.lot.name + (row.lot.desc ? '　' + row.lot.desc : ''))
       if (row.lot.author != null) lines.push('拍品由' + names[row.lot.author] + '提出')
-      lines.push('出价　' + pair(row.bids, names), payment(row, names))
+      lines.push(row.version === 3 ? names[row.author] + ' 底价 ' + row.bids[row.author] + '　' +
+        names[row.buyer] + ' 出价 ' + row.bids[row.buyer] : '出价　' + pair(row.bids, names), payment(row, names))
     }
     pictures.filter(p => p.row === row && p.strokes.length).forEach(p => lines.push('画作　' + names[p.side] + ' → ' + p.file))
     lines.push('', '金币变化　' + pair(delta, names, sign), '结算余额　' + pair(row.coins, names))
@@ -127,7 +144,9 @@ const png = canvas => new Promise((resolve, reject) => canvas.toBlob(blob =>
   blob ? resolve(blob) : reject(new Error('未能生成图片')), 'image/png'))
 
 // A 4:5 print with the actual drawings, sized for a phone screen or a scrapbook.
-function contactSheet({ names, pictures, history, start, ended, coins }) {
+function contactSheet({ names, pictures, history, start, ended, coins, rounds }, page, pages) {
+  const all = pictures
+  pictures = pictures.slice(page * 4, page * 4 + 4)
   const canvas = document.createElement('canvas')
   canvas.width = 1440
   canvas.height = 1800
@@ -161,7 +180,7 @@ function contactSheet({ names, pictures, history, start, ended, coins }) {
   line('双人游乐社   /   ' + date(start) + '   ' + time(start), 36, 54, 17, 500)
   line(names.join('  ×  '), 36, 112, 42, 530)
   box(572, 39, 111, 77, yellow)
-  line(String(new Set(history.map(r => r.stage)).size).padStart(2, '0') + ' / 06', 590, 76, 23, 81)
+  line(pad(new Set(history.map(r => r.stage)).size) + ' / ' + pad(rounds.filter(Boolean).length), 590, 76, 23, 81)
   line('游 玩 纪 念', 591, 101, 14, 81)
   pictures.forEach((p, index) => {
     const single = pictures.length === 1
@@ -199,16 +218,16 @@ function contactSheet({ names, pictures, history, start, ended, coins }) {
   line('本场余额  ·  ' + pair(coins, names), 56, y + 36, 19, 610)
   PAIR.forEach(i => {
     const labels = lots.filter(r => r.winner === i).map(r => r.lot.name)
-    const drawings = pictures.filter(p => p.side === i).length
-    const answers = history.find(r => r.stage === 0 && r.drawer !== i)
-    const stats = '画了 ' + drawings + ' 幅画' + (answers ? '，猜词 ' + answers.guesses.length + ' 次' : '')
+    const drawings = all.filter(p => p.side === i).length
+    const answers = history.filter(r => r.stage === 0 && r.drawer !== i).reduce((sum,r)=>sum+r.guesses.length,0)
+    const stats = '画了 ' + drawings + ' 幅画' + (answers ? '，猜词 ' + answers + ' 次' : '')
     const full = labels.join('、')
     const won = [...full].length <= 24 ? '拍下了 ' + full : '共拍下 ' + labels.length + ' 件，含「' + labels[0] + '」'
     line(names[i] + '  ·  ' + (labels.length ? won : stats),
       56, y + 76 + i * 28, 16, 610, ink, 600)
   })
   line(ended ? '一起玩了 ' + duration(ended - start) : '未完待续', 36, 870, 16, 480)
-  line('PAIR  PARTY', 565, 870, 16, 120, red)
+  line(pages > 1 ? '第 ' + (page + 1) + ' / ' + pages + ' 张' : 'PAIR  PARTY', 565, 870, 16, 120, red)
   return canvas
 }
 
@@ -217,7 +236,8 @@ async function makeBundle(record, isCurrent) {
   const pictures = record.pictures.filter(p => p.strokes.length)
   const data = {
     format: 'pair-party/1', players: names, startedAt: start, endedAt: ended, coins,
-    ...(record.lotCount === 10 ? { lotCount: 10 } : {}),
+    ...(record.safe.rules ? { version:3, rules:record.safe.rules, lotCount:record.lotCount }
+      : record.lotCount === 10 ? { lotCount: 10 } : {}),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     stageNames: TITLES,
     drawings: pictures.map(p => ({
@@ -227,7 +247,7 @@ async function makeBundle(record, isCurrent) {
   }
   const files = {
     '游玩手记.txt': strToU8(textNotes(record)),
-    '对局记录.json': strToU8(JSON.stringify(data, null, 2))
+    '对局记录.json': strToU8(JSON.stringify(data))
   }
   async function addCanvas(file, canvas) {
     const blob = await png(canvas)
@@ -238,8 +258,12 @@ async function makeBundle(record, isCurrent) {
     if (!isCurrent()) return
     await addCanvas(picture.file, image(picture))
   }
-  if (!isCurrent()) return
-  if (pictures.length) await addCanvas('双人游玩纪念.png', contactSheet({ ...record, pictures }))
+  const pages = Math.ceil(pictures.length / 4)
+  for (let page = 0; page < pages; page++) {
+    if (!isCurrent()) return
+    const name = '双人游玩纪念' + (pages > 1 ? '-' + pad(page + 1) : '') + '.png'
+    await addCanvas(name, contactSheet({ ...record, pictures }, page, pages))
+  }
   if (isCurrent()) saveBlob(new Blob([zipSync(files, { level: 4 })], { type: 'application/zip' }),
     '双人游乐社-' + fileDate(start) + '.zip')
 }
@@ -258,9 +282,11 @@ export function renderArchive(root, ctx) {
   active = session
   const { icon, art, toast } = ctx
   let names
-  const records = ctx.games.map(g => memory(g, ctx.names))
-  let selected = Math.max(0, records.findIndex(r => r.history.length))
-  let stage
+  // Keep the picker lightweight. Only project the full stroke log for the
+  // selected game, not for every earlier session on this phone.
+  const records = ctx.games.map(r => ({ start:r.startedAt || r.game.startAt, ended:r.endedAt || r.game.endedAt }))
+  const selected = Math.max(0, ctx.games.findIndex(r => r.game.history.length))
+  let stage, cursor, pagePictures
   let record
   let generation = 0
   const stopAll = () => session.animations.splice(0).forEach(stop => stop())
@@ -288,27 +314,30 @@ export function renderArchive(root, ctx) {
   }
   function shelf(row) {
     const cells = (list, test) => list.map(item => {
-      return `<span class="${test && !test(item) ? 'mem-miss' : ''}">${esc(item)}</span>`
+      return `<span class="${test && !test(item) ? 'mem-miss' : ''}">${memoryTile(item,record.start)}</span>`
     }).join('')
-    return `<div class="mem-objects"><strong>当时的橱窗</strong>
+    const size = row.items.length
+    const photos = row.options.some(x => /^pic\d\d$/.test(x))
+    return `<div class="mem-objects" data-size="${size}"><strong>当时的橱窗 · ${record.safe.rules?.memorySeconds || 20} 秒</strong>
       <div>${cells(row.items)}</div>
-      ${PAIR.map(i => `<div class="mem-count">${player(i)}<b>记对了 ${row.scores[i]} / 8</b></div>
+      ${PAIR.map(i => `<div class="mem-count">${player(i)}<b>记对了 ${row.scores[i]} / ${size}</b></div>
         <div>${cells(row.answers[i], item => row.items.includes(item))}</div>`).join('')}
-      <small>带 × 的是选错的物品。</small></div>`
+      <small>带 × 的是选错的物品。${photos ? '私人照片仅在有缩略图的设备上显示，导出时只保留编号。' : ''}</small></div>`
   }
   function hoop(row) {
     return `<div class="mem-courts">${PAIR.map(i => `<article>
-      <div class="mem-count">${player(i)}<b>${row.scores[i]} / 3</b></div>
+      <div class="mem-count">${player(i)}<b>${row.scores[i]} / ${row.shots[i].length}</b></div>
       <div class="mem-court" data-court="${i}">${hoopSvg(row.shots[i].at(-1).angle, 1, row.shots[i].at(-1).hit)}</div>
-      <div class="mem-shots">${row.shots[i].map((s, n) =>
-        `<span data-ball="${n}" class="${s.hit ? 'is-goal' : ''}">${s.hit ? '✓' : '×'} ${Math.round(s.angle)}°</span>`
+      <div class="mem-shots ${row.version===3?'mem-rates':''}">${row.shots[i].map((s, n) =>
+        `<span data-ball="${n}" class="${s.hit ? 'is-goal' : ''}">${s.hit ? '✓' : '×'} ${Math.round(s.angle)}°${s.speed == null ? '' :
+          '<small>' + speedLabels[s.speed] + ' +' + s.reward + '</small>'}</span>`
       ).join('')}</div></article>`).join('')}</div>
       <div class="mem-controls"><button type="button" data-play="ball">${icon('play', 16)}回放</button>
         <input type="range" value="1000" min="0" max="1000" step="1" aria-label="投篮回放进度" data-time="ball">
-        <b data-round>第 3 球</b></div>`
+        <b data-round>第 ${row.shots[0].length} 球</b></div>`
   }
   function story(row) {
-    return `<div class="mem-story"><div class="mem-scene"><strong>${esc(row.story)}</strong>
+    return `<div class="mem-story"><div class="mem-scene"><strong>${row.title ? esc(row.title)+'<br>' : ''}${esc(row.story)}</strong>
       <span>口供一致 ${row.matches} / ${row.questions.length}</span></div>
       ${row.questions.map((q, j) => {
         const ok = row.answers[0][j] === row.answers[1][j]
@@ -322,7 +351,7 @@ export function renderArchive(root, ctx) {
     return `<div class="mem-lots">${rows.map(row => `<article>
       <div class="mem-bids">
         <small>LOT ${pad(row.round + 1)} / ${pad(record.lotCount)}</small>
-        ${PAIR.map(i => player(i, '<b>' + row.bids[i] + '</b>')).join('')}
+        ${PAIR.map(i => player(i, (row.version===3 ? i===row.author?'底价':'出价' : '') + '<b>' + row.bids[i] + '</b>')).join('')}
       </div>
       <strong>${esc(row.lot.name)}</strong>
       ${row.lot.author == null ? '' : `<small>由${esc(names[row.lot.author])}提出</small>`}
@@ -403,9 +432,10 @@ export function renderArchive(root, ctx) {
     const courts = PAIR.map(i => root.querySelector(`[data-court="${i}"]`))
     const balls = root.querySelectorAll('[data-ball]')
     const label = root.querySelector('[data-round]')
-    replay('ball', 3900, p => {
-      const n = Math.min(2, Math.floor(p * 3))
-      const progress = Math.min(1, (p * 3 - n) * 1.45)
+    const count = row.shots[0].length
+    replay('ball', 1300 * count, p => {
+      const n = Math.min(count - 1, Math.floor(p * count))
+      const progress = Math.min(1, (p * count - n) * 1.45)
       label.textContent = '第 ' + (n + 1) + ' 球'
       balls.forEach(el => el.classList.toggle('is-current', Number(el.dataset.ball) === n && p < 1))
       courts.forEach((el, i) => {
@@ -414,14 +444,26 @@ export function renderArchive(root, ctx) {
       })
     })
   }
-  function showStage(next) {
+  function showStage(next, index) {
     stopAll()
     stage = next
     const rows = record.history.filter(row => row.stage === stage)
     if (!rows.length) return
     const first = rows[0]
     const last = rows.at(-1)
-    const pictures = record.pictures.filter(p => p.row.stage === stage)
+    const paged = stage !== 5 && rows.length > 1 && !!record.safe.rules
+    cursor = Math.min(Math.max(index ?? rows.length - 1, 0), rows.length - 1)
+    const focus = rows[cursor]
+    pagePictures = record.pictures.filter(p => p.row.stage === stage && (!paged || p.row === focus))
+    const steps = paged ? `<div class="mem-rounds">
+      <button type="button" data-turn="-1" ${cursor===0?'disabled':''}>上一轮</button>
+      <label class="mem-select"><select data-reel aria-label="切换轮次">
+      ${rows.map((r,i) => `<option value="${i}" ${i===cursor?'selected':''}>第 ${i+1} / ${rows.length} 轮${r.title || r.word ? ' · ' + esc(r.title || r.word) : ''}</option>`).join('')}
+      </select>${icon('chevron-down',16)}</label>
+      <button type="button" data-turn="1" ${cursor===rows.length-1?'disabled':''}>下一轮</button>
+      </div>
+      <div class="mem-round-info"><small>${time(focus.startedAt)} · ${duration(focus.endedAt-focus.startedAt)}</small>
+      ${stage===0?'':money(focus)}</div>` : ''
     root.querySelectorAll('[data-stage]').forEach(btn =>
       btn.setAttribute('aria-pressed', Number(btn.dataset.stage) === stage ? 'true' : 'false'))
     const content = root.querySelector('.mem-film')
@@ -430,19 +472,19 @@ export function renderArchive(root, ctx) {
       <h3>${esc(TITLES[stage])}</h3></div>
       ${money({ delta: PAIR.map(i => sum(rows, i)) })}
     </div>
-    ${stage < 2 ? `<div class="mem-gallery">${pictures.map(pictureBlock).join('')}</div>`
-       : stage === 2 ? shelf(first)
-       : stage === 3 ? hoop(first)
-       : stage === 4 ? story(first)
+    ${steps}
+    ${stage < 2 ? `<div class="mem-gallery">${pagePictures.map(pictureBlock).join('')}</div>`
+       : stage === 2 ? shelf(focus)
+       : stage === 3 ? hoop(focus)
+       : stage === 4 ? story(focus)
        : auction(rows)}`
-    if (stage < 2) pictures.forEach(drawReplay)
-    if (stage === 3) shotReplay(first)
+    if (stage < 2) pagePictures.forEach(drawReplay)
+    if (stage === 3) shotReplay(focus)
   }
   function open(index) {
     stopAll()
     ++generation
-    selected = index
-    record = records[index]
+    record = ctx.games[index] ? memory(ctx.games[index], ctx.names) : undefined
     names = record?.names
     const any = record?.history.length
     const available = new Set(record?.history.map(row => row.stage))
@@ -459,12 +501,12 @@ export function renderArchive(root, ctx) {
       </div>
       ${!any ? `<div class="panel mem-empty">${art(0, 116)}
         <h3>第一段回忆还在路上</h3>
-        <p>一起完成第一轮猜画，画作和答案就会出现在这里。</p>${back}</div>` :
+        <p>一起完成第一轮游戏，揭晓的内容就会出现在这里。</p>${back}</div>` :
         `<section class="mem-ticket panel">
           <div class="mem-ticket-body">
             <div class="mem-balances">${PAIR.map(i =>
               player(i, icon('coins', 16) + '<b>' + record.coins[i] + '</b>')).join('')}</div>
-            <div class="mem-meta">${available.size} / 6 关已留痕　·　${record.pictures.filter(p => p.strokes.length).length} 幅画作</div>
+            <div class="mem-meta">${available.size} / ${record.rounds.filter(Boolean).length} 关　·　${record.history.length} 轮　·　${record.pictures.filter(p => p.strokes.length).length} 幅画作</div>
           </div>
           <div class="mem-export">
             <button type="button" class="btn sun" data-export>${icon('download', 18)}本场素材包</button>
@@ -472,7 +514,7 @@ export function renderArchive(root, ctx) {
           </div>
         </section>
         <nav class="mem-nav" aria-label="选择游戏回放">
-          ${TITLES.map((name, n) => `<button type="button" data-stage="${n}" ${!available.has(n) ? 'disabled' : ''}>
+          ${TITLES.map((name, n) => !record.rounds[n] ? '' : `<button type="button" data-stage="${n}" ${!available.has(n) ? 'disabled' : ''}>
             ${art(n, 48)}<span>${name}</span></button>`).join('')}
         </nav>
         <section class="mem-film panel"></section>
@@ -490,21 +532,16 @@ export function renderArchive(root, ctx) {
   const options = { signal: session.events.signal }
   root.addEventListener('change', e => {
     if (e.target.matches('[data-select]')) open(Number(e.target.value))
+    else if (e.target.matches('[data-reel]')) showStage(stage,Number(e.target.value))
   }, options)
   root.addEventListener('click', async e => {
     const button = e.target.closest('button')
     if (!button || button.disabled) return
     const data = button.dataset
     if ('back' in data) return ctx.close()
-    if ('backup' in data) {
-      const { start, ended, coins, history } = record
-      const { stage, round } = history.at(-1)
-      return ctx.backup({ names, game: {
-        startAt: start, endedAt: ended, coins, history, stage, round, phase: ended ? 'end' : 'result',
-        ...(record.lotCount === 10 ? { lotCount: 10 } : {})
-      } })
-    }
+    if ('backup' in data) return ctx.backup({ names, game: record.safe })
     if ('stage' in data) return showStage(Number(data.stage))
+    if ('turn' in data) return showStage(stage,cursor+Number(data.turn))
     if (!('png' in data || 'export' in data)) return
     const original = button.innerHTML
     const ticket = generation
@@ -512,7 +549,7 @@ export function renderArchive(root, ctx) {
     button.disabled = true
     try {
       if ('png' in data) {
-        const picture = record.pictures.filter(p => p.row.stage === stage)[Number(data.png)]
+        const picture = pagePictures[Number(data.png)]
         const blob = await png(image(picture))
         if (current()) saveBlob(blob, fileDate(record.start) + '-' + picture.file)
       } else {

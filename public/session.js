@@ -1,8 +1,8 @@
-import {act,newGame,view} from '../engine.mjs?v=2'
-import {connect,secret} from './wire.js'
-import {relay} from './relay.js'
-import {saveRoom,saveReel} from './db.js'
-import {archiveOnly} from './backup.js?v=2'
+import {act,newGame,view} from '../engine.mjs?v=3'
+import {connect,secret} from './wire.js?v=3'
+import {relay} from './relay.js?v=3'
+import {saveRoom,saveReel} from './db.js?v=3'
+import {archiveOnly} from './backup.js?v=3'
 
 export const API='https://pair-party-r97.vercel.app/api/room'
 const validName=n=>typeof n==='string'&&n.trim()&&n.length<=24
@@ -21,6 +21,17 @@ export class Session {
   get g(){return this.r.game}
   now(){return Date.now()+this.offset}
   game(){return this.r.side||this.cloud?this.g:structuredClone(view(this.g,0))}
+  async album(){
+    if(this.quick||!this.cloud||this.r.side||!this.tag)return []
+    if(this.albumData)return this.albumData
+    const {code,side,device}=this.r
+    const rsp=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,side,device,op:'album'}),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(14000)})
+    if(!rsp.ok)throw Error('请用房主票重新进入后再加载相册')
+    const {photos}=await rsp.json()
+    if(!photos?.length)throw Error('本次没有读取到专属相册，请重试')
+    this.albumData=photos
+    return photos
+  }
   async start(){
     if(this.cloud){await this.api('join');return}
     await this.startWire('p2p')
@@ -71,7 +82,10 @@ export class Session {
     const g=view(this.g,1)
     // Avoid sending previous drawing rounds with every stroke.
     const count=g.history.length
-    if(!all&&this.sent===count&&this.sentGame===g.startAt)delete g.history
+    if(!all&&this.sentGame===g.startAt&&this.sent<=count){
+      if(this.sent===count)delete g.history
+      else {g.history=g.history.slice(this.sent);g.historyFrom=this.sent}
+    }
     this.net.send({type:'view',g,count,id,error,names:this.r.names,at:Date.now()})
     this.sent=count;this.sentGame=g.startAt
   }
@@ -97,6 +111,11 @@ export class Session {
         this.changed();this.push(m.id)
       }catch(e){this.push(m.id,e.message)}
     }else if(m.type==='view'){
+      if(m.g.historyFrom!=null){
+        if(m.g.startAt!==this.g.startAt||this.g.history.length!==m.g.historyFrom){this.net.send({type:'pull'});return}
+        m.g.history=[...this.g.history,...m.g.history]
+        delete m.g.historyFrom
+      }
       if(!m.g.history){
         if(m.g.startAt!==this.g.startAt||this.g.history.length!==m.count){this.net.send({type:'pull'});return}
         m.g.history=this.g.history
@@ -148,6 +167,10 @@ export class Session {
       if(this.stopped)return false
       const r=this.r,b={code:r.code,side:r.side,device:r.device,op,...params}
       if(op==='join'){b.name=r.names[r.side];if(!r.side&&!this.quick)b.hostKey=r.hostKey}
+      if(this.tag&&op!=='join'){
+        b.since={startAt:this.g.startAt,count:this.g.history.length}
+        if(this.g.photos?.length)b.since.photos=this.g.photoVersion
+      }
       if(!force&&op==='sync')b.etag=this.tag
       try{
         const now=Date.now()
@@ -180,7 +203,13 @@ export class Session {
         if(reply.unchanged&&this.status!=='offline')return true
         if(reply.unchanged){this.status=this.playable?'online':'waiting';this.ui.render();return true}
         this.tag=reply.etag;r.names=reply.names;this.pending=reply.pending
-        if(reply.game)r.game=reply.game
+        if(reply.game){
+          if(reply.historyFrom!=null&&this.g.startAt===reply.game.startAt){
+            reply.game.history=[...this.g.history.slice(0,reply.historyFrom),...reply.game.history]
+            if(!reply.game.photos&&this.g.photos&&reply.game.photoVersion===this.g.photoVersion)reply.game.photos=this.g.photos
+          }
+          r.game=reply.game
+        }
         this.playable=!!(reply.accepted&&r.names[0]&&r.names[1])
         this.status=this.playable?'online':'waiting';this.error=null
         this.changed();return true

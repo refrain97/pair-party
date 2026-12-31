@@ -1,29 +1,32 @@
-import {newGame} from '../engine.mjs?v=2'
-import {secret,validCode,cleanCode,showCode} from './wire.js'
+import {rememberPhotos} from './tiles.js?v=3'
+import {newGame,catalog} from '../engine.mjs?v=3'
+import {secret,validCode,cleanCode,showCode} from './wire.js?v=3'
 import {QR} from './vendor.js'
-import {Session,nameOf,API} from './session.js?v=2'
+import {Session,nameOf,API} from './session.js?v=3'
 import {art,face,booth} from './art.js'
 import {icon} from './icons.js'
-import {query,roomBy,saveRoom,reels,saveReel} from './db.js'
-import {renderPlay,destroyPlay} from './play.js?v=2'
-import {renderArchive,destroyArchive} from './archive.js?v=2'
-import {saveBackup,listBackups,loadBackup,verifyBackup,archiveOnly} from './backup.js?v=2'
-import {reviewDialog,readReview} from './review.js?v=2'
-import {renderLots,destroyLots} from './lots.js?v=2'
-import {direct} from './direct.js'
+import {query,roomBy,saveRoom,reels,saveReel} from './db.js?v=3'
+import {renderPlay,destroyPlay} from './play.js?v=3'
+import {renderArchive,destroyArchive} from './archive.js?v=3'
+import {saveBackup,listBackups,loadBackup,verifyBackup,archiveOnly} from './backup.js?v=3'
+import {reviewDialog,readReview} from './review.js?v=3'
+import {renderLots,destroyLots} from './lots.js?v=3'
+import {direct} from './direct.js?v=3'
 const $=id=>document.getElementById(id)
 const on=(id,fn)=>{if($(id))$(id).onclick=fn}
 const esc=v=>String(v??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]))
 const stages=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
 const tints=['#ffd9a7','#ffc9cd','#b0eada','#ffdf7d','#c6d7ff','#ffbb94']
-const captions=['轮流出题','不看画布','限时 20 秒','每人 3 球','分开答题','10 件拍品']
+const exclusive=location.pathname.endsWith('/private.html')
+const resumeKey=exclusive?'pairPersonalResume':'pairResume'
+const captions=['默认 10 题','不看画布','时长可调','逐球选速度','12 个场景','互拍约定']
 const details=[
- '一人画，一人猜，每人当一次画手。只有画手能看到答案，猜错可以继续，猜中双方各得 10 枚金币。跳过或用完 20 次机会各得 3 枚。',
- '两人各自在屏幕上给对方画像，画笔落下后墨迹藏起来。都交卷后一起揭晓，每人得 15 枚金币。',
- '用 20 秒记住橱窗里的 8 样东西，关窗后从 16 件里找出它们。每人保底 4 枚，每记对一件再加 2 枚。',
- '等旋转的指针进入篮筐方向，点下投篮。每人 3 球，保底 5 枚，每投中一球加 5 枚。',
- '你们卷入了同一桩离奇案件。从房主选中的案件里抽一个，分开答题，再一起核对口供。保底 6 枚，按一致比例再得最多 18 枚。',
- '开场时各写 5 件拍品，最后用前五关赚的金币逐件竞拍。两人都可以出价，高价者付金币并享受，另一人兑现。平价流拍，出 0 表示放弃。金币只在本局有效。']
+ '画手轮换，默认 10 题，最多 20 题。只有画手能看到答案。猜对各得 10 枚，跳过或试满 20 次各得 3 枚。可以勾选题目，也可以自己写词和提示。',
+ '各自在屏幕上给对方画像，画笔落下后墨迹藏起来。都交卷后一起揭晓，每人得 15 枚金币。可连玩 3 轮。',
+ '每轮记住 4 至 12 张卡，从两倍数量中找回它们。记忆时间可设 10、15、20 或 30 秒。保底 4 枚，每记对一张再得 2 枚。'+(exclusive?'房主登录后可以导入新疆九日的实拍卡。':''),
+ '每人每轮可投 1 至 10 球。指针转向篮筐时投球。每轮保底 5 枚，每球可分别选速度，慢速命中加 3 枚，常速 5 枚，快速 8 枚。',
+ '从 12 个案件中选出想玩的场景和问题。分开答题，再一起核对。每人保底 6 枚，按一致比例再得最多 18 枚。',
+ '开场各写 1 至 5 件愿意兑现的拍品，也可选用灵感。最后逐件揭晓。作者写底价，只有对方能竞拍。达到底价即成交，按买家的出价扣币。买家出 0 表示放弃。']
 const $app=$('app'),dlg=$('dialog')
 let session,screen='home',pendingClose=null,token='',dialogClean=null,lastToast,held=null
 const queryParams=new URLSearchParams(location.search)
@@ -33,7 +36,8 @@ const fresh=queryParams.has('new')||guestEntry||wantsReview
 const params=new URLSearchParams(location.hash.slice(1))
 const incoming=cleanCode(params.get('join')||params.get('club')||'')
 let hostKey=params.get('owner')||''
-if(location.hash||fresh&&!wantsReview)history.replaceState({},'',location.pathname)
+const oldTicket=!exclusive&&validCode(incoming)&&incoming.startsWith('PCX')
+if(!oldTicket&&(location.hash||fresh&&!wantsReview))history.replaceState({},'',location.pathname+(wantsReview?location.search:''))
 function toast(msg){
   clearTimeout(lastToast)
   if(dlg.open)dlg.append($('toast'));else document.body.append($('toast'))
@@ -55,36 +59,65 @@ async function copy(text){
   try{await navigator.clipboard.writeText(text);toast('已复制，可以发给搭档了')}
   catch{modal('长按复制',`<textarea class="textbox" readonly rows="4">${esc(text)}</textarea>`)}
 }
-function openReview(){
+let reviewLoading=false
+function reviewButton(){return chip('reviewOpen',readReview()?'调整游戏和题库':'选游戏和题库','book-open','small sun')}
+async function openReview(){
+  if(reviewLoading)return
+  const s=session
+  if(s?.r.side)return toast('由房主设置本局安排')
+  if(s&&s.g.phase==='lobby'&&s.game().ready.some(Boolean))return toast('请双方先撤回封存，再调整安排')
+  const live=!!(s?.playable&&s.status==='online'&&s.g.phase==='lobby')
+  let album=[]
   if(dlg.open)close()
+  if(exclusive&&s?.tag){
+    reviewLoading=true
+    modal('专属相册','<p class="note" id="albumBusy">正在取回新疆九日的 16 张实拍卡…</p>')
+    try{album=await s.album()}catch(e){toast(e.message)}
+    finally{reviewLoading=false}
+    if(s!==session||!dlg.open||!$('albumBusy'))return
+    close()
+  }
   dlg.classList.add('review')
   dlg.innerHTML='<section id="revPanel"></section>'
   dialogClean=()=>{
     dlg.classList.remove('review')
     if(wantsReview)history.replaceState({},'',location.pathname)
   }
-  reviewDialog($('revPanel'),{close,toast,onConfirm:(_,durable)=>{
-    close()
-    if(screen==='game')render()
-    else if($('reviewOpen'))$('reviewOpen').innerHTML=icon('check',17)+' 已确认选题'
-    toast(durable?'选题已保存，房主封存拍品时生效':'已选好，本次请保持页面打开')
-  }})
+  let initial=s?.game()?.review
+  if(initial?.rules&&s.g.photos?.length){
+    const map=s.g.photos.map(p=>album.indexOf(p))
+    const start=catalog().things.indexOf('pic01')
+    initial=structuredClone(initial)
+    initial.things=initial.things.map(i=>i<start?i:map[i-start]>=0?start+map[i-start]:-1).filter(i=>i!==-1)
+  }
+  reviewDialog($('revPanel'),{close,toast,album,live,initial:initial?.rules?initial:null,
+    onConfirm:plan=>live?s.send({type:'configure',review:plan}):true})
   dlg.showModal()
 }
-const reviewButton=()=>chip('reviewOpen',readReview()?'已确认选题':'审核题库',readReview()?'check':'book-open','small sun')
+function planLobby(room,s,g){
+  const host=!s.r.side
+  room.innerHTML=`<section class="panel plan-wait stack">
+    <div class="plan-banner">${art(0,78)}<div><div class="en">✓ 两人已入场</div><h2>${host?'先选今晚的游戏':'等房主选好游戏'}</h2></div></div>
+    <p class="note">${host?'可以跳过任意一关，调整每关数量，再从题库中挑题。确认后，两人各自准备拍品。':'已经配对成功。房主在选关卡、轮数和题目，确认后这里会自动切换。'}</p>
+    ${host?chip('reviewQuestions',readReview()?'查看并确认本局设置':'选关卡、轮数和题目','book-open','primary full'):'<div class="pill on">已连接 · 请保持页面打开</div>'}
+    <div class="shortlist">${schedule(true)}</div>
+    <p class="note">${exclusive?'专属房 · 仅获准的两台设备可以入场。':'公开体验版 · 回忆保存在当前浏览器。'}</p>
+  </section>`
+  bindInfo();on('reviewQuestions',openReview)
+}
 function info(i){
   modal(stages[i],`<div class="center" style="background:${tints[i]};border-radius:16px">${art(i,127)}</div><p style="line-height:1.8">${details[i]}</p>${chip('got','知道了','check','sun')}`)
   on('got',close)
 }
 function guide(){
   modal('入场指南',`<div class="note stack"><p><b>两人各用一个浏览器</b><br>只有一人创建房间。搭档用邀请链接、二维码或邀请码申请，房主核对昵称后点「确认入场」。建议使用 Safari 或 Chrome，避免无痕模式。</p>
-  <p><b>选房间</b><br>用专属房主票进入云房间，可跨设备同步和找回回忆。首页默认创建 24 小时临时云房。云端连不上时，可另建直连房，房主需保持在线。</p>
-  <p><b>从画板到拍卖台</b><br>房主审核题库，两人各写 5 件拍品。都封存后自动开场，玩完五关再用金币逐件竞拍。每轮都有两人确认的揭晓页。</p>
+  <p><b>选房间</b><br>${exclusive?'用专属票进入云房间，可从回忆册找回云端对局，房主确认后搭档才能入场。':'默认建 24 小时临时云房。云端连接困难时可改建直连房，房主需保持在线。'}</p>
+  <p><b>从画板到拍卖台</b><br>房主选关卡、数量和题目。玩拍卖时双方各自准备拍品，最后用金币购买对方的约定。每轮都有两人确认的揭晓页。</p>
   <p><b>回忆保存在何处</b><br>揭晓内容保存在当前浏览器，可下载素材包。云房间进度另存于 Vercel 私有存储，临时房到期前记得导出。直连房用 PeerJS 配对，局内不访问摄像头、麦克风或手机相册。请只把邀请发给搭档。</p></div>${chip('got','知道了','check','sun')}`)
   on('got',close)
 }
 function brand(){
-  return `<button id="brand" class="brand"><img src="./public/mark.svg" alt="">双人游乐社<em>PAIR<br>PARTY</em></button>`
+  return `<button id="brand" class="brand"><img src="./public/mark.svg" alt="">${exclusive?'双人专属馆':'双人游乐社'}<em>PAIR<br>PARTY</em></button>`
 }
 const labels={connecting:'正在连接',waiting:'等待搭档',busy:'房间已打开',offline:'连接中断',denied:'请重新入场',unavailable:'暂未连通',unsupported:'需更换浏览器',linked:'等待确认',online:'已同步'}
 function mast(){
@@ -103,23 +136,24 @@ function schedule(compact=false){
 function bindInfo(){document.querySelectorAll('[data-info]').forEach(b=>b.onclick=()=>info(+b.dataset.info))}
 async function home(code='',nick='',joining=!!code){
   screen='home';destroyLots();destroyPlay();destroyArchive();mast()
-  const list=(await query('rooms','getAll').catch(()=>[])).filter(r=>!r.expiresAt||r.expiresAt>Date.now()).sort((a,b)=>b.game.startAt-a.game.startAt)
-  const owner=!!hostKey&&!!code&&code===incoming
+  const list=(await query('rooms','getAll').catch(()=>[])).filter(r=>(r.mode==='cloud')===exclusive).filter(r=>!r.expiresAt||r.expiresAt>Date.now()).sort((a,b)=>b.game.startAt-a.game.startAt)
+  if(exclusive)joining=true
+  const owner=exclusive&&!!hostKey&&!!code&&code===incoming
   const saved=list.find(r=>r.code===code&&r.side===(owner?0:1))
   $app.innerHTML=`<section class="ticket panel"><div class="poster">
-  <div class="en">✦ &nbsp; TWO PLAYER CLUB &nbsp; ✦</div><h1>今晚只开两张票<i>！</i></h1>${booth()}</div>
+  <div class="en">✦ &nbsp; ${exclusive?'两人专属 · PRIVATE':'公开体验版 · PLAY'} &nbsp; ✦</div><h1>${exclusive?'只留给我们俩':'今晚只开两张票'}<i>！</i></h1>${booth()}</div>
   <form class="pass" id="enterForm">
-    <div><h2>${owner?'你的专属房主票':joining?'收到一张邀请票':'领一张双人票'}</h2>
-    <p class="sub">${owner?'云房间已备好，入场后邀请搭档。':joining?(code?'已带入邀请码，填好昵称后申请入场。':'输入房主页面上的邀请码，和搭档碰头。'):'每人先写 5 件拍品，前五关赚金币，最后竞拍。'}</p></div>
-    ${owner?'':`<div class="switch" role="tablist"><button role="tab" type="button" aria-selected="${!joining}" id="createTab">创建房间</button><button role="tab" type="button" aria-selected="${joining}" id="joinTab">邀请码加入</button></div>`}
+    <div><h2>${owner?'你的专属房主票':exclusive&&!code?'进入双人专属房':joining?'收到一张邀请票':'领一张双人票'}</h2>
+    <p class="sub">${owner?'登录后可选旅行实拍卡，搭档需经你确认。':exclusive&&!code?'房主首次请从房主票打开。搭档在下方输入房主发来的专属邀请码。':joining?(code?'已带入邀请码，填好昵称后申请入场。':'输入房主页面上的邀请码，和搭档碰头。'):'自由选游戏和轮数，赚金币拍下对方的约定。'}</p></div>
+    ${exclusive||code?'':`<div class="switch" role="tablist"><button role="tab" type="button" aria-selected="${!joining}" id="createTab">创建房间</button><button role="tab" type="button" aria-selected="${joining}" id="joinTab">邀请码加入</button></div>`}
     <label class="field">你的昵称<input id="nickname" maxlength="12" required autocomplete="off" placeholder="比如，小橘子" value="${esc(nick||saved?.names[saved.side]||'')}"></label>
     ${joining&&!owner?`<label class="field">邀请码<input id="code" autocomplete="off" placeholder="输入搭档给你的 20 位邀请码" maxlength="180" required value="${esc(validCode(code)?showCode(code):code)}"></label>`:''}
     ${!joining?`<label class="netchoice"><input type="checkbox" id="peerMode"> <span>备用直连房 · 仅在云房连不上时勾选</span></label>`:''}
     <button class="btn primary full" id="enter">${owner?'进入专属房间':joining?'申请入场':'创建双人房'}${icon('arrow-right')}</button>
     ${!joining?'<small id="networkHint" class="note center">临时云房有效 24 小时 · 回忆册保存在本机</small>':''}
-    ${list.length&&!joining?`<button id="recent" class="mini" type="button">${icon('history',16)}继续上次的房间</button>`:''}
+    ${list.length&&(!joining||exclusive&&!code)?`<button id="recent" class="mini" type="button">${icon('history',16)}继续上次的房间</button>`:''}
   </form></section>
-  <div class="legend"><h2>今日游玩清单</h2>${reviewButton()}</div>
+  <div class="legend"><h2>今日游玩清单</h2>${!exclusive&&!joining?reviewButton():''}</div>
   <section class="schedule">${schedule()}</section>
   <div class="footnote">${icon('lock-keyhole',15)}两人一间房 · 每次揭晓都能回看 <button class="mini" id="how">入场指南</button></div>`
   bindInfo();on('how',guide);on('reviewOpen',openReview)
@@ -136,6 +170,7 @@ async function home(code='',nick='',joining=!!code){
     let raw=$('code')?.value.trim()||code
     if(raw.includes('#'))raw=new URLSearchParams(raw.split('#').pop()).get('join')||''
     const id=joining?cleanCode(raw):($('peerMode').checked?'PD':'PT')+secret(18)
+    if(exclusive!==id.startsWith('PCX'))return toast(exclusive?'请使用专属房的邀请码':'请使用公开体验版的临时邀请码')
     if(!validCode(id))return toast('请核对邀请码，应为 20 位字母和数字')
     const btn=$('enter')
     if(btn.disabled)return
@@ -171,7 +206,7 @@ function bindInvite(){
   on('invite',()=>copy(invitation(session.r)));on('copyCode',()=>copy(showCode(session.r.code)))
 }
 function leave(join=false,name=''){
-  close();session?.stop();session=null;hostKey='';sessionStorage.removeItem('pairResume');token=''
+  close();session?.stop();session=null;hostKey='';try{sessionStorage.removeItem(resumeKey)}catch{}token=''
   cleanup();home('',name,join===true)
 }
 function settings(){
@@ -195,9 +230,10 @@ function settings(){
   })
 }
 function enter(r){
+  if((r.mode==='cloud')!==exclusive)return toast('请从对应版本的入口进入')
   if(session)session.stop()
   if(r.mode==='dual'&&r.code.startsWith('P2')&&r.game.phase==='lobby'&&!r.names[1-r.side]&&!r.partner)r.mode='quick'
-  sessionStorage.setItem('pairResume',r.code)
+  try{sessionStorage.setItem(resumeKey,r.code)}catch{toast('请保持当前页面打开，浏览器未允许存档')}
   if(r.mode!=='cloud'&&(!r.side||r.mode!=='quick'))saveRoom(r).catch(()=>toast('本机无法自动存档'))
   const s=session=new Session(r,{render,toast,linked:()=>{if($('direct'))close()},archived:async item=>{
     if(token)try{await saveBackup(token,item);toast('已备份至 GitHub 私库')}catch(e){toast(e.message)}
@@ -211,9 +247,21 @@ function back(){
   screen='game';$app.innerHTML='<div id="request" class="request panel line"></div><div id="room"></div>'
   render();window.scrollTo(0,0)
 }
+let framesVersion=''
 function render(){
   if(screen!=='game'||!session)return
   const s=session,r=s.r,g=s.game()
+  if(exclusive&&g.phase!=='lobby'&&!s.playable){
+    destroyPlay();destroyLots();mast()
+    $('request').innerHTML=''
+    $('room').innerHTML=`<section class="panel plan-wait stack center"><h2>${s.error?'暂时无法打开专属对局':'正在确认专属席位…'}</h2><p class="note">${esc(s.error||'确认后自动恢复游戏进度。')}</p>${chip('accessSettings','连接设置','settings','small')}</section>`
+    on('accessSettings',settings);return
+  }
+  if(exclusive&&g.photos?.length&&g.startAt+'/'+g.photoVersion!==framesVersion){
+    framesVersion=g.startAt+'/'+g.photoVersion
+    rememberPhotos(g.startAt,g.photos)
+    query('frames','put',g.photos,g.startAt).catch(()=>{})
+  }
   mast()
   const room=$('room')
   const req=$('request')
@@ -228,17 +276,14 @@ function render(){
     destroyPlay()
     const ok=s.playable&&s.status==='online'
     if(ok||($('openLots')&&s.playable)){
+      if(!g.rules&&!g.ready.some(Boolean)){
+        destroyLots()
+        if(!room.querySelector('.plan-wait')){planLobby(room,s,g);window.scrollTo(0,0)}
+        return
+      }
       if(!$('openLots')){room.innerHTML='<section id="openLots"></section>';window.scrollTo(0,0)}
       renderLots($('openLots'),{game:g,names:r.names,side:r.side,online:ok,icon,art,toast,
-        review:openReview,reviewed:!!readReview(),
-        send:a=>{
-          if(!r.side&&a.type==='ready'){
-            const review=readReview()
-            if(!review){openReview();return false}
-            return s.send({...a,review})
-          }
-          return s.send(a)
-        }})
+        review:openReview,reviewed:true,send:a=>s.send(a)})
       return
     }
     destroyLots()
@@ -248,7 +293,7 @@ function render(){
     const title=trouble?labels[s.status]:host?(s.pending?'搭档已申请':invite?'邀请你的搭档':'正在创建房间…'):joined?'申请已送达':'正在申请入场…'
     const hint=s.error||(trouble?'请检查网络，或打开连接设置重试。':host?
       (s.pending?'请在上方核对昵称，点「确认入场」。':invite?'只需一人建房。让搭档扫码后填昵称，点「申请入场」。':'连接成功后会出现二维码，请保持页面打开。'):
-      joined?'等房主点「确认入场」，两边就会自动进入拍品填写页。':'请保持页面打开。两台设备的房号尾数应该相同。')
+      joined?'等房主点「确认入场」，两边就会自动进入开场准备。':'请保持页面打开。两台设备的房号尾数应该相同。')
     const kind=s.quick?'临时云房':s.cloud?'专属云房':s.mode==='relay'?'加密中转':s.mode==='direct'?'同场直连':'直连房'
     const seats=r.names.map((name,i)=>`<div class="player">${name?face(i,70):'<div style="opacity:.36">'+face(i,70)+'</div>'}<b>${esc(name||(i?s.pending?.name||'待邀请':'房主'))}</b><span class="pill ${r.side===i?'on':''}">${i?'搭档':'房主'}${i===r.side?' · 我':''}</span></div>`)
     room.innerHTML=`<section class="lobby"><div class="stack"><article class="panel stack">
@@ -257,8 +302,8 @@ function render(){
     <p class="note center" role="status">${esc(hint)}</p>
     ${trouble?chip('tryNow','重新连接','refresh-cw','primary full'):''}
     <div class="center"><button class="mini" id="trouble">连接设置</button> · <button class="mini" id="exitLobby">${host?'返回首页':'换个邀请码'}</button></div></article>
-    <article class="panel stack"><div class="line"><h2>今日游玩清单</h2>${host?reviewButton():''}</div><div class="shortlist">${schedule(true)}</div><div class="note">${s.quick?'临时房从建房起有效 24 小时，回忆册保存在当前浏览器。':s.cloud?'专属房会保存进度，可从云端取回回忆。':'请保持房主网页打开。连不上时，两边可在连接设置中选择加密中转。'}</div></article></div>
-    <article class="panel stack">${invite?`<h2>搭档入场票</h2>${invitePanel()}`:`<div class="center">${booth().replace('width="490" height="288"','style="width:100%;height:auto"')}</div><p class="note center">${host?s.pending?'确认入场后，两边就能各写 5 件拍品。':'连上云房后，再邀请搭档。':'你是搭档，无需再创建房间。'}</p>`}</article></section>`
+    <article class="panel stack"><div class="line"><h2>今日游玩清单</h2>${host&&(!exclusive||s.tag)?reviewButton():''}</div><div class="shortlist">${schedule(true)}</div><div class="note">${s.quick?'临时房从建房起有效 24 小时，回忆册保存在当前浏览器。':s.cloud?'专属房会保存进度，可从云端取回回忆。':'请保持房主网页打开。连不上时，两边可在连接设置中选择加密中转。'}</div></article></div>
+    <article class="panel stack">${invite?`<h2>搭档入场票</h2>${invitePanel()}`:`<div class="center">${booth().replace('width="490" height="288"','style="width:100%;height:auto"')}</div><p class="note center">${host?s.pending?'确认后进入选关和准备环节。':'连上云房后，再邀请搭档。':'你是搭档，无需再创建房间。'}</p>`}</article></section>`
     bindInvite();bindInfo();on('trouble',settings);on('reviewOpen',openReview)
     on('tryNow',()=>{s.misses=0;if(s.cloud)s.api('join');else s.startWire('p2p')})
     on('exitLobby',()=>{const name=r.names[r.side];leave(!host,name)})
@@ -268,8 +313,11 @@ function render(){
   if(g.phase==='end'){
     destroyPlay()
     const lots=g.history.filter(h=>h.stage===5)
+    const played=new Set(g.history.map(h=>h.stage)).size
+    const alibis=g.history.filter(h=>h.stage===4)
+    const summary=[played+' 关',g.history.length+' 轮',alibis.length?alibis.reduce((t,h)=>t+h.matches,0)+' 道口供一致':'',lots.length?lots.filter(l=>l.winner!=null).length+' 件拍品成交':''].filter(Boolean).join(' · ')
     room.innerHTML=`<section class="panel stack finish center" id="partyEnd"><div>${art(5,96)}</div><h2>今日圆满闭园！</h2>
-    <p class="note">6 关 · ${g.history.find(h=>h.stage===4)?.matches} 份一致口供 · ${lots.filter(l=>l.winner!=null).length} 件拍品成交</p>
+    <p class="note">${summary}</p>
     <div>${lots.map(l=>`<div class="line lot"><b>${esc(l.lot.name)}${l.lot.author!=null?'<small> · '+esc(r.names[l.lot.author])+' 写</small>':''}</b><span>${l.winner===null?'流拍':esc(r.names[l.winner])+' · '+l.bids[l.winner]+' 枚'}</span></div>`).join('')}</div>
     ${chip('replay','翻看回忆 · 下载素材包','book-heart','primary')}${!r.side?chip('again','再开一局','rotate-ccw','sun'):'<p class="note">房主可以再开一局，回忆册会保留这一场。</p>'}</section>`
     on('replay',showArchive);on('again',()=>s.restart())
@@ -278,15 +326,21 @@ function render(){
   const screenKey=[g.stage,g.phase,g.round].join('/')
   if(!$('arena'))room.innerHTML='<div id="arena"><div class="stage" id="stage"></div><section id="play"></section></div>'
   if(room.dataset.stage!==screenKey){room.dataset.stage=screenKey;window.scrollTo(0,0)}
-  $('stage').innerHTML=`<div class="row">${art(g.stage,61)}<div><div class="en">STAGE 0${g.stage+1} / 06</div><h1 id="stageTitle">${stages[g.stage]}</h1><div class="track">${stages.map((_,i)=>`<i class="${i===g.stage?'now':i<g.stage?'past':''}"></i>`).join('')}</div></div></div><div class="balance">${r.names.map((name,i)=>`<div>${face(i,42)}<b class="name">${r.side===i?'我':esc(name)}</b><small><span class="scorecoin">✦</span> ${g.coins[i]}</small></div>`).join('')}</div>`
+  const stagesNow=stages.map((_,i)=>i).filter(i=>!g.rules||g.rules.rounds[i])
+  $('stage').innerHTML=`<div class="row">${art(g.stage,61)}<div><div class="en">STAGE 0${stagesNow.indexOf(g.stage)+1} / 0${stagesNow.length}</div><h1 id="stageTitle">${stages[g.stage]}</h1><div class="track">${stagesNow.map(i=>`<i class="${i===g.stage?'now':i<g.stage?'past':''}"></i>`).join('')}</div></div></div><div class="balance">${r.names.map((name,i)=>`<div>${face(i,42)}<b class="name">${r.side===i?'我':esc(name)}</b><small><span class="scorecoin">✦</span> ${g.coins[i]}</small></div>`).join('')}</div>`
   renderPlay($('play'),{game:g,side:r.side,names:r.names,send:a=>s.send(a),refresh:()=>s.refresh(),now:()=>s.now(),toast,icon,art})
 }
 async function showArchive(){
+  if(exclusive&&!(session?.tag&&session.status!=='denied'&&(session.playable||!session.r.side)))return toast('请先使用专属票入场')
   close();screen='archive';destroyLots();destroyPlay();mast();window.scrollTo(0,0)
   const games=await reels().catch(()=>[])
+  if(exclusive)await Promise.all(games.map(async item=>{
+    const photos=await query('frames','get',item.startedAt).catch(()=>null)
+    if(photos)rememberPhotos(item.startedAt,photos)
+  }))
   if(screen!=='archive')return
-  $app.innerHTML=`<section id="memories"></section><div class="row after">${session?.cloud&&!session.quick?chip('restore','取回云端回忆','cloud-download','small'):''}${chip('git','GitHub 私库备份','cloud','small')}</div>`
-  renderArchive($('memories'),{games,side:session?.r.side||0,names:session?.r.names||['房主','搭档'],icon,art,toast,close:back,backup:git})
+  $app.innerHTML=`<section id="memories"></section><div class="row after">${session?.cloud&&!session.quick?chip('restore','取回云端回忆','cloud-download','small'):''}${exclusive?chip('git','GitHub 私库备份','cloud','small'):''}</div>`
+  renderArchive($('memories'),{games,side:session?.r.side||0,names:session?.r.names||['房主','搭档'],icon,art,toast,close:back,backup:exclusive?git:null})
   on('restore',recover);on('git',()=>git())
 }
 async function recover(){
@@ -340,12 +394,13 @@ function git(run){
   on('push',()=>action(false));on('pull',()=>action(true));on('forget',()=>{token='';close();toast('已断开私库')})
 }
 async function boot(){
-  const previous=sessionStorage.getItem('pairResume')
+  let previous
+  try{previous=sessionStorage.getItem(resumeKey)}catch{}
   const r=!incoming&&!fresh&&previous?await roomBy(previous).catch(()=>null):null
-  if(r&&(!r.expiresAt||r.expiresAt>Date.now()))enter(r)
+  if(r&&(r.mode==='cloud')===exclusive&&(!r.expiresAt||r.expiresAt>Date.now()))enter(r)
   else {
     await home(incoming,'',!!incoming||guestEntry)
-    if(wantsReview)openReview()
+    if(wantsReview&&!exclusive)openReview()
     else if(r?.expiresAt)toast('临时房已过期，已揭晓的记录仍在回忆册里')
   }
 }
@@ -355,11 +410,12 @@ document.addEventListener('visibilitychange',()=>{
     else session.refresh()
   }
 })
-window.addEventListener('storage',e=>{
-  if(e.key?.startsWith('pair-review-v2.')&&!dlg.open){
-    if($('reviewOpen'))$('reviewOpen').innerHTML=readReview()?icon('check',17)+' 已确认选题':icon('book-open',17)+' 审核题库'
-    if($('openLots'))render()
-  }
-})
+function updatePlanLabel(){
+  if($('reviewOpen'))$('reviewOpen').innerHTML=icon('book-open',17)+(readReview()?' 调整游戏和题库':' 选游戏和题库')
+  if($('reviewQuestions')&&document.querySelector('.plan-wait'))$('reviewQuestions').innerHTML=icon('book-open',17)+' 查看并确认本局设置'
+}
+window.addEventListener('review-saved',updatePlanLabel)
+window.addEventListener('storage',e=>{if(e.key?.startsWith('pair-review-v3.')&&!dlg.open)updatePlanLabel()})
 window.addEventListener('hashchange',()=>{if(location.hash)location.reload()})
-boot().catch(()=>{if(!$('nickname'))home()})
+if(oldTicket)location.replace('./private.html'+location.hash)
+else boot().catch(()=>{if(!$('nickname'))home()})

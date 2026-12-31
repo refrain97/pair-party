@@ -4,7 +4,7 @@ const brokers=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mq
 const bytes=value=>new TextEncoder().encode(value)
 const hex=arr=>Array.from(arr,b=>b.toString(16).padStart(2,'0')).join('')
 const nonce=()=>crypto.getRandomValues(new Uint8Array(8))
-const partSize=44000, maxMessage=650000, head=24, signature=32
+const partSize=44000, maxMessage=1200000, head=24, signature=32
 const copy=(...pieces)=>{
   const out=new Uint8Array(pieces.reduce((n,v)=>n+v.length,0))
   let offset=0

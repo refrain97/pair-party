@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {newGame,act,view,catalog} from '../engine.mjs';
+import {newGame,act,view,catalog,checkPlan} from '../engine.mjs';
 
 const gifts=side=>Array.from({length:5},(_,i)=>({name:(side?'月亮':'太阳')+'礼物'+i,desc:'回忆'+i}));
 const entry=side=>({type:'ready',lots:gifts(side)});
@@ -354,4 +354,286 @@ test('legacy lobbies require new offers, old games retain their six existing lot
   legacy.start();
   assert.equal(legacy.game.phase,'end');
   assert.deepEqual(legacy.game.coins,[20,24]);
+});
+
+const range=n=>Array.from({length:n},(_,i)=>i);
+function preset(rounds=[10,1,2,1,2,10]) {
+  const bank=catalog();
+  return {
+    words:range(bank.words.length),things:range(61),customWords:[],
+    cases:bank.cases.map((c,index)=>({index,questions:range(c.questions.length)})),
+    rules:{rounds,memorySize:8,memorySeconds:20,shots:3,speeds:[0,1,2]}
+  };
+}
+const configure=review=>({type:'configure',review});
+function configured(review) {
+  const r=session();
+  r.send(0,configure(review));
+  for(const i of [1,0])r.send(i,{type:'ready',lots:gifts(i).slice(0,r.game.lotCount/2)});
+  assert.equal(r.game.phase,'play');
+  return r;
+}
+
+test('v3 keeps legacy indices, adds twelve cases and separates illustrations from private photo slots',()=>{
+  const {words,things,cases}=catalog();
+  assert.ok(words.length>=160);
+  assert.equal(words[0].word,'电影院');
+  assert.equal(words[86].word,'刷牙');
+  assert.ok(words.some(x=>x.word==='木栈道'));
+  assert.equal(new Set(words.map(w=>w.word)).size,words.length);
+  assert.equal(cases.length,12);
+  assert.equal(new Set(cases.map(c=>c.title)).size,12);
+  for (const c of cases) {
+    assert.ok(c.title && c.story);
+    assert.equal(c.questions.length,6);
+    assert.ok(c.questions.every(q=>q.text && q.options.length===4 && new Set(q.options).size===4));
+  }
+  assert.equal(things[60],'⛵');
+  assert.deepEqual([things[61],things[84],things[85],things[100]],['xj01','xj24','pic01','pic16']);
+  assert.equal(things.length,101);
+  const legacy=session();
+  legacy.reject(0,{...entry(0),review:{...chosen(),things:[...range(15),61]}});
+  legacy.send(0,{...entry(0),review:{...chosen(),things:range(things.length)}});
+  assert.deepEqual(legacy.see(0).review.things,range(61));
+});
+
+test('v3 rules are visible to the guest without answer keys; any sealed contribution freezes configuration',()=>{
+  const r=session();
+  assert.equal(r.see(1).rules,null);
+  assert.equal(r.see(0).configured,false);
+  const custom=preset([1,0,0,0,0,4]);
+  custom.words=[];
+  custom.customWords=[{word:'定制画题',hint:'纪念日'}];
+  r.reject(1,configure(custom));
+  r.send(0,configure(custom));
+  const guest=r.see(1);
+  assert.equal(guest.version,3);
+  assert.equal(guest.lotCount,4);
+  assert.equal(guest.configured,true);
+  assert.equal(guest.review,undefined);
+  assert.ok(!JSON.stringify(guest).includes('定制画题'));
+  assert.deepEqual(guest.rules,{...custom.rules,maxStrokes:150,maxPoints:7000});
+  assert.equal(r.see(0).review.customWords[0].word,'定制画题');
+  custom.customWords[0].word='改写';
+  custom.rules.rounds[0]=11;
+  assert.equal(r.see(0).review.customWords[0].word,'定制画题');
+  assert.equal(r.see(1).rules.rounds[0],1);
+  r.reject(0,entry(0));
+  r.reject(0,{type:'ready',lots:gifts(0).slice(0,2),review:preset()});
+  for(const i of [0,1]) {
+    r.send(i,{type:'ready',lots:gifts(i).slice(0,2)});
+    r.reject(0,configure(preset()));
+    r.send(i,{type:'unready'});
+    assert.equal(r.see(0).review.customWords[0].word,'定制画题');
+  }
+  r.send(0,configure(preset([0,1,0,0,0,0])));
+  assert.equal(r.see(1).lotCount,0);
+  r.send(0,{type:'ready',lots:[]});
+  assert.equal(r.see(1).ready[0],true);
+  r.reject(0,configure(preset()));
+  r.send(1,{type:'ready',lots:[]});
+  assert.equal(r.game.stage,1);
+  r.reject(0,configure(preset()));
+  for(const i of [0,1]){r.send(i,stroke);r.send(i,{type:'submit'});}
+  r.start();
+  assert.equal(r.game.phase,'end');
+  assert.equal(r.game.history.length,1);
+  assert.equal(r.game.history[0].lotCount,0);
+});
+
+test('v3 rejects short or conflicting pools, invalid limits, missing photos, malformed submissions and credential strings',()=>{
+  const r=session();
+  const reject=review=>{
+    assert.throws(()=>checkPlan(review));
+    r.reject(0,configure(review));
+  };
+  for(const invalid of [
+    {rounds:[0,0,0,0,0,10]},{rounds:[1,0,0,0,0,3]}, {rounds:[1,2,3]},
+    {rounds:[1,0,0,0,1.5,0]}, {memorySize:7}, {memorySeconds:25}, {shots:0}, {shots:11},
+    {speeds:[]},{speeds:[1,1]},{speeds:[3]}
+  ])reject({...preset(),rules:{...preset().rules,...invalid}});
+  for(const [i,max] of [20,3,5,3,12,10].entries()) {
+    const p=preset();p.rules.rounds[i]=max+1;
+    reject(p);
+  }
+  const synonyms=catalog().words.flatMap((w,i)=>['海洋馆','水族馆'].includes(w.word)?[i]:[]);
+  reject({...preset([2,0,0,0,0,0]),words:synonyms});
+  reject({...preset([2,0,0,0,0,0]),words:[],customWords:[{word:'小兔子'},{word:'兔子'}]});
+  for(const bad of [
+    {words:range(9)}, {things:range(15)}, {things:[...range(15),85]},
+    {cases:[{index:0,questions:[0]}]}, {cases:[{index:1,questions:[0]},{index:1,questions:[1]}]},
+    {cases:[{index:0,questions:[]},{index:1,questions:[0]}]}, {customWords:[{word:'  '}]},
+    {customWords:[{word:'题'.repeat(21)}]}, {customWords:[{word:'谜面',hint:'字'.repeat(41)}]},
+    {customWords:[{word:'谜面',hint:'github_pat_DO_NOT_USE'}]}, {customWords:[{word:'x',hint:1}]},
+    {customWords:Array(101).fill({word:'好'})}, {photos:['data:image/jpeg;base64,YWJj']},
+    {photos:['data:image/svg+xml;base64,YWJj']}, {photos:[null]}, {photos:['data:image/jpeg;base64,'+'a'.repeat(7200)]}
+  ]) reject({...preset(),...bad});
+});
+
+test('ten selected words give ten unique answers, alternating artists and no future custom prompts in the view',()=>{
+  const custom=preset([10,0,0,0,0,0]);
+  custom.words=range(5);
+  custom.customWords=range(5).map(i=>({word:'自定 词'+i,hint:'亲手写的'}));
+  assert.equal(checkPlan(custom),true);
+  const r=configured(custom);
+  const expected=new Set([...catalog().words.slice(0,5),...custom.customWords].map(item=>item.word));
+  for(let i=0;i<10;i++) {
+    const drawer=i%2;
+    const {word}=r.see(drawer).current;
+    assert.equal(r.game.current.drawer,drawer);
+    assert.equal(r.see(1-drawer).current.word,undefined);
+    assert.equal(expected.delete(word),true);
+    assert.ok(!JSON.stringify(r.see(drawer)).includes('customWords'));
+    r.send(1-drawer,{type:'guess',text:word.replace(' ','')+'。'});
+    assert.ok(r.see(0).history.at(-1).solved);
+    r.start();
+  }
+  assert.equal(expected.size,0);
+  assert.equal(r.game.phase,'end');
+  assert.deepEqual(r.game.coins,[100,100]);
+  const one=preset([1,0,0,0,0,0]);
+  one.words=[];
+  one.customWords=[{word:'小兔子'}];
+  const solo=configured(one);
+  solo.send(1,{type:'guess',text:'兔子'});
+  assert.deepEqual(solo.game.coins,[10,10]);
+  solo.start();
+  assert.equal(solo.game.phase,'end');
+});
+
+// Minimal one-pixel grayscale JPEG fixture. Two DC levels distinguish slots.
+function tinyJPEG(level) {
+  const quant=[255,219,0,67,0,...Array(64).fill(level)];
+  const table=kind=>[255,196,0,20,kind,1,...Array(15).fill(0),0];
+  return 'data:image/jpeg;base64,'+Buffer.from([
+    255,216,...quant,255,192,0,11,8,0,1,0,1,1,1,17,0,...table(0),...table(16),
+    255,218,0,8,1,1,0,0,63,0,63,255,217
+  ]).toString('base64');
+}
+
+test('v3 private photos require opt-in, compact to consecutive ids, update version and never enter history',()=>{
+  const r=session();
+  const p=preset([0,0,1,0,0,0]);
+  p.photos=[tinyJPEG(1),tinyJPEG(2)];
+  p.rules.memorySeconds=15; p.rules.memorySize=4;
+  delete p.things;
+  r.send(0,configure(p));
+  assert.equal(r.see(1).photos,undefined);
+  assert.ok(r.see(0).review.things.every(i=>i<85));
+  p.things=[...range(7).map(i=>i+61),86];
+  r.send(0,configure(p));
+  const version=r.see(1).photoVersion;
+  assert.deepEqual(r.see(1).photos,[p.photos[1]]);
+  assert.equal(r.see(0).review.things.at(-1),85);
+  assert.ok(!JSON.stringify(r.see(0).review).includes('base64'));
+  assert.ok(!JSON.stringify(r.see(0).rules).includes('base64'));
+  r.send(0,configure(p));
+  assert.notEqual(r.see(0).photoVersion,version);
+  r.send(0,configure({...p,things:range(8)}));
+  assert.equal(r.see(0).photoVersion,undefined);
+  assert.equal(r.game.photos,undefined);
+  r.send(0,configure(p));
+  for(const i of [0,1])r.send(i,{type:'ready',lots:[]});
+  const c=r.see(0).current;
+  assert.equal(c.revealUntil-c.startedAt,15000);
+  assert.equal(c.items.length,4);
+  r.wait(15000);
+  assert.equal(r.see(1).current.options.length,8);
+  assert.ok(r.see(1).current.options.includes('pic01'));
+  for(const i of [0,1])r.send(i,{type:'memory',answers:c.items});
+  assert.deepEqual(r.game.coins,[12,12]);
+  assert.ok(!JSON.stringify(r.game.history).includes('base64'));
+});
+
+test('v3 different speeds change rewards and unavailable speeds cannot be submitted',()=>{
+  const p=preset([0,0,0,1,0,0]);
+  p.rules.speeds=[0,2];
+  const r=configured(p);
+  r.reject(0,{type:'shoot',angle:0});
+  r.reject(0,{type:'shoot',angle:0,speed:1});
+  for(const side of [0,1])for(const [speed,angle] of [[0,20],[2,340],[2,21]])r.send(side,{type:'shoot',speed,angle});
+  const record=r.game.history[0];
+  assert.deepEqual(record.scores,[2,2]);
+  assert.deepEqual(record.delta,[16,16]);
+  assert.deepEqual(record.shots[0].map(s=>s.reward),[3,8,0]);
+  assert.deepEqual(record.shots[0].map(s=>s.speed),[0,2,2]);
+});
+
+test('v3 reserve is secret, only the buyer can win, including on ties, and pays their bid',()=>{
+  const r=configured(preset([1,0,0,0,0,6]));
+  r.send(0,{type:'skip'});r.start();
+  const first=r.see(0).current.author;
+  for(const [i,[reserve,offer]] of [[2,3],[3,2],[1,0],[1,1],[1,0],[2,2]].entries()) {
+    const c=r.see(0).current;
+    const {author,buyer}=c;
+    assert.equal(author,(first+i)%2);
+    assert.equal(c.lot.author,author);
+    assert.equal(buyer,1-author);
+    const old=[...r.game.coins];
+    r.reject(author,{type:'bid',amount:0});
+    r.reject(author,{type:'bid',amount:Math.max(1,old[buyer])+1});
+    r.reject(buyer,{type:'bid',amount:old[buyer]+1});
+    const bids=[]; bids[author]=reserve;bids[buyer]=offer;
+    r.send(0,{type:'bid',amount:bids[0]});
+    assert.equal(r.see(1).current.bid,null);
+    r.send(1,{type:'bid',amount:bids[1]});
+    const row=r.see(1).history.at(-1);
+    assert.equal(row.winner,offer>=reserve?buyer:null);
+    assert.equal(row.buyer,buyer);
+    assert.equal(row.author,author);
+    assert.equal(r.game.coins[author],old[author]);
+    assert.equal(r.game.coins[buyer],old[buyer]-(offer>=reserve?offer:0));
+    r.start();
+  }
+  assert.equal(r.game.phase,'end');
+  assert.deepEqual(r.game.coins,[0,0]);
+});
+
+test('v3 maximum schedule fits per-drawing budgets, alternates and never repeats a case',()=>{
+  const p=preset([20,3,5,3,12,10]);
+  Object.assign(p.rules,{shots:10,memorySize:12,memorySeconds:30});
+  const r=configured(p);
+  assert.equal(r.game.rules.maxPoints,2000);
+  assert.equal(r.game.rules.maxStrokes,43);
+  for(let i=0;i<43;i++)r.send(0,stroke);
+  r.reject(0,stroke);
+  r.send(0,{type:'clear'});
+  const heavy={...stroke,stroke:{...stroke.stroke,points:Array(600).fill([10,20])}};
+  for(let i=0;i<3;i++)r.send(0,heavy);
+  r.reject(0,heavy);
+  r.send(0,{type:'clear'});
+  const cases=new Set();
+  for(let i=0;i<53;i++) {
+    const c=r.game.current;
+    switch(r.game.stage) {
+      case 0: r.send(1-c.drawer,{type:'guess',text:c.word});break;
+      case 1:
+        for(const side of [0,1]){r.send(side,stroke);r.send(side,{type:'submit'});}
+        break;
+      case 2:
+        assert.equal(c.items.length,12);assert.equal(c.options.length,24);
+        r.wait(30000);
+        for(const side of [0,1])r.send(side,{type:'memory',answers:c.items});
+        break;
+      case 3:
+        for(const side of [0,1])for(let shot=0;shot<10;shot++)r.send(side,{type:'shoot',speed:2,angle:0});
+        break;
+      case 4:
+        cases.add(c.title);
+        for(const side of [0,1])r.send(side,{type:'alibi',answers:Array(c.questions.length).fill(0)});
+        break;
+      case 5:
+        r.send(c.author??c.lot.author,{type:'bid',amount:1});
+        r.send(1-c.lot.author,{type:'bid',amount:0});
+        break;
+    }
+    const row=r.game.history.at(-1);
+    assert.equal(row.version,3);
+    assert.equal(row.roundCount,p.rules.rounds[row.stage]);
+    r.start();
+  }
+  assert.equal(r.game.history.length,53);
+  assert.equal(r.game.phase,'end');
+  assert.deepEqual(r.game.coins,[928,928]);
+  assert.equal(cases.size,12);
 });

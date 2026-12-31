@@ -125,3 +125,52 @@ test('key and network errors are not printed and foreign archives are not saved'
   assert.equal(writes.length+logs.length,0);
   await assert.rejects(main(['--key-file','/example'],deps),/可运行/);
 });
+
+test('v3 material exports keep all drawing rounds, reserve outcomes and memories without photo data',async()=>{
+  const {data,deps,writes}=mock();
+  const game=newGame(data[1].game.startAt);
+  let now=game.startAt;
+  const move=(side,type,p={})=>act(game,side,{type,...p},now+=1000);
+  const rules={rounds:[5,2,1,1,1,2],memorySize:4,memorySeconds:10,shots:2,speeds:[0,2]};
+  move(0,'configure',{review:{rules,customWords:Array.from({length:5},(_,i)=>({word:'画题'+i})),
+    cases:[{index:1,questions:[2,3]}]}});
+  const ready=()=>[0,1].forEach(i=>move(i,'ready',game.phase==='lobby'?{lots:[{name:'晚饭'+i}]}:{}));
+  const draw=i=>move(i,'stroke',{stroke:{color:'#24284a',width:9,points:[[100,300],[352,378]]}});
+  for(let i=0;i<5;i++) {ready();draw(i%2);move(1-i%2,'guess',{text:game.current.word});}
+  for(let i=0;i<2;i++) {
+    ready();
+    for(const side of [0,1]) {draw(side);move(side,'submit');}
+  }
+  ready();
+  now=game.current.revealUntil;
+  for(const i of [0,1])move(i,'memory',{answers:game.current.items});
+  const memory=game.history.at(-1);
+  for(const list of [memory.items,...memory.answers]) {
+    list[0]='xj01';
+    list[1]='pic03';
+  }
+  ready();
+  for(const i of [0,1])for(const speed of [0,2])move(i,'shoot',{angle:0,speed});
+  ready();
+  for(const i of [0,1])move(i,'alibi',{answers:[i,2]});
+  const title=game.history.at(-1).title;
+  for(const value of [1,3]) {
+    ready();
+    const author=game.current.lot.author;
+    move(author,'bid',{amount:3});
+    move(1-author,'bid',{amount:value});
+  }
+  ready();
+  game.photos=['NEVER-EXPORT-THIS'];
+  data[1]={game,names:['梨梨','桃子']};
+  await main(['--cloud','--latest'],deps);
+  const {files}=writes[0];
+  const notes=files['取材手记.txt'];
+  assert.equal(Object.keys(files).filter(f=>f.endsWith('.svg')).length,9);
+  assert.ok(files['你画我猜-第05轮-1.svg']);
+  assert.ok(files['盲画肖像-第02轮-2.svg']);
+  assert.doesNotMatch(JSON.stringify(files),/NEVER-EXPORT|data:image|customWords|undefined/);
+  assert.deepEqual(JSON.parse(files['对局记录.json']),archiveOnly(data[1]));
+  for(const piece of ['已揭晓 12 轮',title,'草原骑马','照片 03','快速 +8','慢速 +3','每轮记忆 4 件物品','底价 3',
+    '未达底价，流拍','用 3 枚金币拍下','一致的口供　1/2']) assert.ok(notes.includes(piece),piece);
+});

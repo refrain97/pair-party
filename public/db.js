@@ -1,10 +1,41 @@
+const exclusive=globalThis.location?.pathname?.endsWith('/private.html')
 const db=new Promise((resolve,reject)=>{
-  const r=indexedDB.open('pair-party:v1',1)
-  r.onupgradeneeded=()=>{ for(const k of ['rooms','reels'])r.result.createObjectStore(k) }
-  r.onsuccess=()=>resolve(r.result)
+  const r=indexedDB.open('pair-party:v1',2)
+  r.onupgradeneeded=()=>{
+    for(const k of ['rooms','reels','personal','journal','frames'])if(!r.result.objectStoreNames.contains(k))r.result.createObjectStore(k)
+    const tx=r.transaction, cursor=tx.objectStore('rooms').openCursor()
+    const personal=new Set()
+    cursor.onsuccess=()=>{
+      const c=cursor.result
+      if(c){
+        if(c.value.mode==='cloud'){
+          tx.objectStore('personal').put(c.value,c.key)
+          personal.add(c.value.game?.startAt)
+          c.delete()
+        }
+        c.continue()
+      }else{
+        // Old archives have no room key. Keep unassigned material off the public page.
+        const prior=tx.objectStore('reels').openCursor()
+        prior.onsuccess=()=>{
+          const row=prior.result
+          if(!row)return
+          if(personal.size){
+            tx.objectStore('journal').put(row.value,row.key)
+            row.delete()
+          }
+          row.continue()
+        }
+      }
+    }
+  }
+  r.onblocked=()=>reject(Error('请先关闭旧版游戏页面'))
+  r.onsuccess=()=>{r.result.onversionchange=()=>r.result.close();resolve(r.result)}
   r.onerror=()=>reject(r.error)
 })
 export async function query(table,method,...args){
+  if(exclusive&&table==='rooms')table='personal'
+  if(exclusive&&table==='reels')table='journal'
   const tx=(await db).transaction(table,method==='put'?'readwrite':'readonly')
   return new Promise((resolve,reject)=>{
     const r=tx.objectStore(table)[method](...args)

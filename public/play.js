@@ -1,3 +1,4 @@
+import {memoryTile} from './tiles.js?v=3';
 // Each play screen owns its listeners and animation loop. New snapshots only
 // update the parts that changed, so painting, aiming and typing stay local.
 const inks = ['#24284a', '#f45642', '#eda21c', '#309b79', '#4774da', '#a45cbc'];
@@ -11,7 +12,13 @@ const tag = (text, tone='') => `<span class="pg-tag ${tone}">${text}</span>`;
 const coin = '<span class="pg-coin" aria-hidden="true">✦</span>';
 const marker = n => (n+1).toString().padStart(2,'0');
 // Older games started with six house lots and have no lotCount.
-const lotCount = (s,r) => r?.lotCount || s.ctx.game.lotCount || 6;
+const lotCount = (s,r) => s.ctx.game.rules?.rounds[5] ?? r?.lotCount ?? s.ctx.game.lotCount ?? 6;
+const schedule = s => s.ctx.game.rules?.rounds || [2,1,1,1,1,lotCount(s)];
+const roundLabel = s => {
+  const {stage,round}=s.ctx.game;
+  return '第 '+(round+1)+' / '+esc(schedule(s)[stage])+' 轮';
+};
+const rates=[.65,1,1.55], rewards=[3,5,8], speeds=['慢速','常速','快速'];
 const author = (s,lot) => [0,1].includes(lot?.author) ? `${who(s,lot.author)} 写的` : '双人限定';
 const user = (s,i) => esc(s.ctx.names[i] || (i ? '玩家二' : '玩家一'));
 const self = s => s.ctx.side;
@@ -44,6 +51,7 @@ const status = (s, done=current(s).done[other(s)]) =>
 const wait = (s, label, detail='') => `
   <div class="panel pg-wait" role="status">
     <div class="pg-print">${s.ctx.art(s.ctx.game.stage,102)}</div>
+    ${tag(roundLabel(s),'yellow')}
     <h3>${label}</h3>
     ${detail? `<p>${detail}</p>`:''}
     <div class="pg-waiting"><span></span> 等待 ${user(s,other(s))} · 自动揭晓</div>
@@ -102,13 +110,14 @@ export function renderPlay(root,ctx){
 
 function locked(s){
   const c=current(s);
-  const [label,detail]=({
-    1:['肖像已封存','两幅画会一起拆封，看看彼此眼中的自己。'],
-    2:['答案已锁定',`<span class="pg-emojis">${(c.answers||[]).map(esc).join(' ')}</span>`],
-    4:['口供已密封','等另一份口供交上来，再一起对答案。'],
-    5:[c.bid ? '出价已密封' : '这次先不拍',`${author(s,c.lot)}「${esc(c.lot?.name)}」 · ${c.bid ? '我出 '+esc(c.bid)+' 枚金币' : '保留金币'}`]
-  })[s.ctx.game.stage];
-  body(s,wait(s,label,detail));
+  const seller=s.ctx.game.rules && c.lot?.author===self(s);
+  switch(s.ctx.game.stage){
+    case 1:return body(s,wait(s,'肖像已封存','两幅画会一起拆封，看看彼此眼中的自己。'));
+    case 2:return body(s,wait(s,'答案已锁定',memoryStrip(s,c.answers||[])));
+    case 4:return body(s,wait(s,'口供已密封','等另一份口供交上来，再一起对答案。'));
+    case 5:return body(s,wait(s,seller?'底价已密封':c.bid?'出价已密封':'这次先不拍',
+      `${author(s,c.lot)}「${esc(c.lot.name)}」 · ${c.bid ? (seller?'底价 ':'我出 ')+esc(c.bid)+' 枚金币' : '保留金币'}`));
+  }
 }
 
 // The archive calls this same function when replaying strokes, in 600 × 420 units.
@@ -146,7 +155,8 @@ function guesses(s){
 }
 function drawGame(s){
   const c=current(s), blind=s.ctx.game.stage===1, drawing=blind || c.drawer===self(s);
-  const note=blind?tag('双人盲画 · 每人 +15','yellow'):tag(`第 ${s.ctx.game.round+1} / 2 轮 · 猜中各 +10`,'yellow');
+  const {maxStrokes=150,maxPoints=7000}=s.ctx.game.rules||{};
+  const note=tag(roundLabel(s)+(blind?' · 各 +15':' · 猜中各 +10'),'yellow');
   const role=blind?`<strong>${icon(s,'eye-off')} 只看对方</strong>`:
     drawing?`<strong>请画 <b class="pg-word">${esc(c.word)}</b></strong>`:
     `<strong>${esc(c.hint)}</strong>`;
@@ -173,7 +183,8 @@ function drawGame(s){
     ${drawing ? tools+`<div class="pg-row">
       ${button('undo',icon(s,'undo-2',16)+' 撤销','ghost small')}
       ${button('clear',icon(s,'trash-2',16)+' 清空','ghost small')}
-      <span class="pg-dim" data-pg="inkStatus" role="status"></span></div>` :
+      <span class="pg-dim" data-pg="inkStatus" role="status"></span></div>
+      <div class="pg-ink"><span data-pg="inkLimit"></span><progress data-pg="inkGauge" max="1" value="1" aria-label="剩余画笔容量"></progress></div>` :
       `<form data-pg="guessForm" class="pg-row">
        <input autocomplete="off" enterkeyhint="send" maxlength="24" required data-pg="guessText" aria-label="输入猜测" placeholder="我猜是……">
        <button class="btn primary" data-pg="guessButton" type="submit">${icon(s,'send',17)} 猜一下</button>
@@ -189,6 +200,7 @@ function drawGame(s){
   const canvas=el(s,'sheet');
   let pen=inks[0], width=9, active=null, pointer=null, queue=[], flushing=false;
   let lastList=null, lastCount=-1, lastTime=null;
+  const available=()=>maxPoints-[...current(s).strokes,...queue].reduce((n,v)=>n+v.points.length,0);
   const repaint=()=>{
     const strokes=current(s).strokes;
     const count=strokes.length+queue.length;
@@ -202,7 +214,10 @@ function drawGame(s){
     el(s,'undo').disabled=locked||!count;
     el(s,'clear').disabled=locked||!count;
     if(blind) el(s,'finish').disabled=locked||!count;
-    setText(s,'inkStatus',flushing?'同步中…':count?count+' 笔 · 已保存':'还没落笔');
+    const fraction=Math.max(0,Math.min(1-count/maxStrokes,available()/maxPoints));
+    el(s,'inkGauge').value=fraction;
+    setText(s,'inkLimit',fraction>0?`已画 ${count} / ${maxStrokes} 笔 · 剩余墨量 ${Math.ceil(fraction*100)}%`:'墨量用完了，可以撤销再画');
+    setText(s,'inkStatus',flushing?'同步中…':count?'已保存':'还没落笔');
   };
   s.update=()=>{
     const strokes=current(s).strokes;
@@ -285,6 +300,9 @@ function drawGame(s){
   bind(s,canvas,'pointerdown', e=>{
     if(pointer!==null||e.button!==0||s.busy)return;
     e.preventDefault();
+    if(current(s).strokes.length+queue.length>=maxStrokes||available()<1){
+      s.ctx.toast('画板已满，可以撤销几笔或结束本轮');return;
+    }
     el(s,'confirm').hidden=true;
     pointer=e.pointerId;canvas.setPointerCapture(pointer);
     active={color:pen,width,points:[]};
@@ -298,29 +316,42 @@ function drawGame(s){
   const end=e=>{
     if(e.pointerId!==pointer)return;
     if(e.type==='pointerup')track(e);
+    const room=available();
+    if(room<=0){active=null;pointer=null;repaint();s.ctx.toast('画板已满，请先撤销几笔');return;}
+    if(active.points.length>room){
+      const points=active.points;
+      active.points=Array.from({length:room},(_,i)=>points[Math.round(i*(points.length-1)/Math.max(1,room-1))]);
+    }
     queue.push(active);active=null;pointer=null;
     repaint();flush();
   };
   ['pointerup','pointercancel','lostpointercapture'].forEach(t=>bind(s,canvas,t,end));
 }
 
+const cols=n=>n===4?2:n===6?3:n===10||n===20?5:4;
+function memoryStrip(s,items,correct){
+  return `<span class="pg-memstrip pg-grid-${cols(items.length)}">${items.map(item=>
+    `<span class="pg-memitem ${correct?(correct.includes(item)?'good':'wrong'):''}">${memoryTile(item,s.ctx.game.startAt)}</span>`
+  ).join('')}</span>`;
+}
 function memory(s){
   const picks=new Set();
+  const size=s.ctx.game.rules?.memorySize||8, seconds=s.ctx.game.rules?.memorySeconds||20;
   let phase='',requested=false;
   function preview(){
     body(s,`<section class="panel pg-pad pg-memory">
-      ${promptBar(s,tag('先看 20 秒','yellow'),'<strong>记住这 8 件物品</strong>','时间一到，橱窗会关上。答对每件 +2，完成再得 4 枚金币。')}
+      ${promptBar(s,tag(roundLabel(s),'yellow'),`<strong>记住这 ${size} 张图</strong>`,`你有 ${seconds} 秒。每找对 1 张 +2，交卷再得 4 枚金币。`)}
       <div class="pg-timer">
-        <div><i data-pg="timeBar"></i></div><strong data-pg="timeLeft">20 秒</strong>
+        <div><i data-pg="timeBar"></i></div><strong data-pg="timeLeft">${seconds} 秒</strong>
       </div>
       <div class="pg-awning"></div>
-      <div data-pg="display" class="pg-shelf">${current(s).items.map(item=>`<span>${esc(item)}</span>`).join('')}</div>
+      <div data-pg="display" class="pg-shelf pg-grid-${cols(size)}">${current(s).items.map(item=>`<span>${memoryTile(item,s.ctx.game.startAt)}</span>`).join('')}</div>
       <p class="pg-tip pg-center">和对方同时看，先别说出答案。</p>
     </section>`);
     animate(s,()=>{
       if(phase!=='preview')return false;
       const left=Math.max(0,current(s).revealUntil-s.ctx.now());
-      el(s,'timeBar').style.transform='scaleX('+clamp(left/20000,0,1)+')';
+      el(s,'timeBar').style.transform='scaleX('+clamp(left/(seconds*1000),0,1)+')';
       setText(s,'timeLeft',Math.ceil(left/1000)+' 秒');
       if(!left){s.update();return false;}
     });
@@ -336,19 +367,19 @@ function memory(s){
   function choose(){
     const options=current(s).options;
     body(s,`<section class="panel pg-pad pg-memory">
-      ${promptBar(s,tag('凭记忆挑选','yellow'),'<strong>找出刚才的 8 件物品</strong>','点一下选中，再点取消。每件 +2，完成另得 4 枚。')}
-      <div class="pg-shelf pg-pick">${options.map((it,i)=>`
-       <button type="button" aria-pressed="false" aria-label="${esc(it)}" data-choice="${i}">${esc(it)}</button>`).join('')}</div>
+      ${promptBar(s,tag(roundLabel(s),'yellow'),`<strong>找出刚才的 ${size} 张图</strong>`,'点一下选中，再点取消。每张 +2，交卷另得 4 枚。')}
+      <div class="pg-shelf pg-pick pg-grid-${cols(options.length)}">${options.map((it,i)=>`
+       <button type="button" aria-pressed="false" data-choice="${i}">${memoryTile(it,s.ctx.game.startAt)}</button>`).join('')}</div>
       <div class="pg-line"><div data-pg="other"></div>${button('submit','交卷')}</div>
     </section>`);
     function show(){
-      setText(s,'submit',`交卷 · ${picks.size} / 8`);
-      el(s,'submit').disabled=picks.size!==8||s.busy;
+      setText(s,'submit',`交卷 · ${picks.size} / ${size}`);
+      el(s,'submit').disabled=picks.size!==size||s.busy;
     }
     s.root.querySelectorAll('[data-choice]').forEach((b,i)=>on(s,b,()=>{
       if(s.busy)return;
       if(picks.has(i))picks.delete(i);
-      else if(picks.size===8){s.ctx.toast('已经选满 8 件，再点一下可以取消');return;}
+      else if(picks.size===size){s.ctx.toast(`已经选满 ${size} 张，再点一下可以取消`);return;}
       else picks.add(i);
       b.setAttribute('aria-pressed',String(picks.has(i)));show();
     }));
@@ -418,47 +449,65 @@ export function hoopSvg(angle=0,progress=0,hit=false){
     </g>
   </svg>`;
 }
-const shotTag=shots=>[0,1,2].map(i=>{
-  const shot=shots[i];
-  return `<i class="pg-shot ${!shot?'':shot.hit?'hit':'miss'}" aria-label="${!shot?'待投':shot.hit?'命中':'未中'}">${!shot?'·':shot.hit?'✓':'×'}</i>`;
-}).join('');
+function shotTag(shots,total){
+  if(total>4)return `<small>${shots.length} / ${total} · 中 ${shots.filter(q=>q.hit).length}</small>`;
+  return Array.from({length:total},(_,i)=>{
+    const shot=shots[i];
+    return `<i class="pg-shot ${!shot?'':shot.hit?'hit':'miss'}" aria-label="${!shot?'待投':shot.hit?'命中':'未中'}">${!shot?'·':shot.hit?'✓':'×'}</i>`;
+  }).join('');
+}
 function basket(s){
+  const rules=s.ctx.game.rules, total=rules?.shots||3;
+  const choices=rules?.speeds?.length?rules.speeds:[1];
+  let speed=choices.includes(1)?1:choices[0];
+  const note=rules?(choices.length>1?'每球都能换速度，按钮上的金币是命中奖励。':'本轮固定转速，命中奖励见下方。'):'命中一球 +5。';
   body(s,`<section class="panel pg-pad pg-basket">
-    ${promptBar(s,tag('每人 3 球','yellow'),'<strong>指针转到绿色就投！</strong>','正上方左右各 20° 都算进。每球命中 +5，投完再得 5 枚。')}
+    ${promptBar(s,tag(roundLabel(s),'yellow'),'<strong>指针转到绿色就投！</strong>',`每人 ${total} 球，指针朝上左右 20° 内按下投篮。投完保底 +5。${note}`)}
     <div class="pg-shots" data-pg="board"></div>
     <div class="pg-court" data-pg="court">${hoopSvg()}</div>
+    ${rules?`<div class="pg-speeds" role="group" aria-label="本球转速和命中奖励">${choices.map(i=>
+      `<button type="button" data-speed="${i}" aria-pressed="${speed===i}"><span>${speeds[i]} ${rates[i]}×</span><b>${coin} +${rewards[i]}</b></button>`).join('')}</div>`:''}
     ${button('shoot','投篮！','primary pg-shoot')}
     <div class="pg-center pg-tip" role="status" data-pg="feedback"></div>
   </section>`);
-  const court=el(s,'court');
+  const court=el(s,'court'), controls=s.root.querySelectorAll('[data-speed]');
   let needle=court.querySelector('[data-needle]'), pending=null, saved=0, a=0;
   const mine=()=>current(s).shots[self(s)];
+  // Preserve pointer position when changing speed. Only its velocity changes.
+  let position=105, prev=performance.now(), press=null;
   const angle=t=>{
-    const speed=[2550,2140,1820][Math.min(mine().length,2)];
-    return Math.round((t%speed)*360/speed)%360;
+    const cycle=rules?2140/rates[speed]:[2550,2140,1820][Math.min(mine().length,2)];
+    position=(position+clamp(t-prev,0,100)*360/cycle)%360;
+    return Math.round(position)%360;
   };
+  controls.forEach(btn=>on(s,btn,()=>{
+    if(s.busy||pending||mine().length>=total)return;
+    press=null;speed=Number(btn.dataset.speed);
+    controls.forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
+  }));
   s.update=()=>{
     const shots=current(s).shots;
-    patch(s,'board',[self(s),other(s)].map(i=>`<div><b>${who(s,i)}</b><span>${shotTag(shots[i])}</span></div>`).join(''));
+    patch(s,'board',[self(s),other(s)].map(i=>`<div><b>${who(s,i)}</b><span>${shotTag(shots[i],total)}</span></div>`).join(''));
     const count=mine().length;
-    const done=count>=3, shot=mine().at(-1);
-    el(s,'shoot').disabled=done||!!pending||!!s.busy;
-    setText(s,'shoot',pending?'飞向篮筐…':done?'三球投完啦':`投篮！第 ${count+1} 球`);
-    if(shot&&!pending)setText(s,'feedback',`${shot.hit?'空心入网！+5':'差一点，没投进。'}${done?' 等对方投完自动结算。':''}`);
+    const done=count>=total, shot=mine().at(-1);
+    const disabled=done||!!pending||!!s.busy;
+    el(s,'shoot').disabled=disabled;
+    controls.forEach(btn=>btn.disabled=disabled);
+    setText(s,'shoot',pending?'飞向篮筐…':done?'本轮已投完':s.busy?'投篮同步中…':`投篮！第 ${count+1} 球`);
+    if(shot&&!pending)setText(s,'feedback',`${rules?speeds[shot.speed]+' · ':''}${shot.hit?'空心入网！+'+(shot.reward??5):'差一点，没投进。'}${done?' 等对方投完自动结算。':''}`);
     if(!pending && saved!==count){
       saved=count;
       court.innerHTML=hoopSvg(shot?.angle||0,done&&shot?1:0,shot?.hit);
       needle=court.querySelector('[data-needle]');
     }
   };
-  let press=null;
   bind(s,'shoot','pointerdown',()=>{press=a;});
   bind(s,'shoot','pointercancel',()=>{press=null;});
   on(s,'shoot',event=>{
-    if(s.busy||pending||mine().length>=3)return;
+    if(s.busy||pending||mine().length>=total)return;
     const release=event.detail && press!==null ? press : a;
     press=null;
-    pending={start:performance.now(),angle:release,hit:release<=20 || release>=340};
+    pending={start:performance.now(),angle:release,speed,hit:release<=20 || release>=340};
     setText(s,'feedback','');s.update();
   });
   animate(s,t=>{
@@ -466,14 +515,17 @@ function basket(s){
       const p=clamp((t-pending.start)/660,0,1);
       court.innerHTML=hoopSvg(pending.angle,p,pending.hit);
       if(p>=1){
-        const angle=pending.angle;
+        const {angle,speed}=pending;
         pending=null;
-        court.innerHTML=hoopSvg(angle);needle=court.querySelector('[data-needle]');
-        send(s,{type:'shoot',angle},'shoot');
+        position=(angle+120)%360;
+        court.innerHTML=hoopSvg(position);needle=court.querySelector('[data-needle]');
+        send(s,{type:'shoot',angle,...(rules?{speed}:{})},'shoot');
       }
-    } else if(mine().length<3&&!s.busy){
+    } else if(mine().length<total&&!s.busy){
       a=angle(t);needle.setAttribute('transform',`rotate(${a} 180 153)`);
     }
+    prev=t;
+    if(mine().length>=total)return false;
   });
 }
 
@@ -481,7 +533,8 @@ function alibi(s){
   const c=current(s), answers=Array(c.questions.length).fill(null);
   let page=0;
   body(s,`<section class="panel pg-pad">
-    <div class="pg-line">${tag('两人独立作答','yellow')}<div data-pg="other"></div></div>
+    <div class="pg-line">${tag(roundLabel(s)+' · 独立作答','yellow')}<div data-pg="other"></div></div>
+    ${c.title?`<h3 class="pg-case-title">${esc(c.title)}</h3>`:''}
     <div class="pg-story">${s.ctx.art(4,66)}<p>${esc(c.story)}</p></div>
     <div data-pg="question"></div>
     <p class="pg-tip pg-center">交卷各得 6 枚。另有 18 枚默契奖，按答案相同的比例计算，四舍五入。</p>
@@ -523,49 +576,71 @@ function lotCard(s,lot,round,count=lotCount(s)){
   </div>`;
 }
 function auction(s){
-  const g=s.ctx.game, money=g.coins[self(s)], lot=g.current.lot;
-  const start=Math.ceil(money/Math.max(1,lotCount(s)-g.round));
+  const g=s.ctx.game,lot=g.current.lot, split=!!g.rules, seller=split&&lot.author===self(s);
+  const buyer=seller?other(s):self(s), money=g.coins[buyer];
+  const lower=seller?1:0, upper=Math.max(lower,money);
+  const n=lotCount(s)-g.round;
+  const remaining=split?Math.ceil(n/2):n;
+  const start=Math.max(lower,Math.ceil(money/Math.max(1,remaining)));
+  const heading=seller?'我定底价':split?'我来购买':'我的出价';
+  const role=seller?'买方余额':'我的余额';
+  const rule=!split?'两人各出价一次，密封后不能改。价高者支付金币、享受权益，另一人兑现。同价流拍。':
+    seller?`这是你写的拍品。定一个 1 至 ${upper} 枚的秘密底价。对方出价达到底价就成交，由你兑现。`:
+      '只购买对方写的拍品。出价达到对方的秘密底价就成交，支付你的实际出价。密封后不能改。';
   body(s,`<section class="panel pg-pad">
     ${lotCard(s,lot,g.round)}
     <div class="pg-line">
-      <b>我的余额　${coin} ${money}</b><div data-pg="other"></div>
+      <b>${role}　${coin} ${money}</b><div data-pg="other"></div>
     </div>
     <div class="pg-auction">
+      <h3>${heading}</h3>
+      <p class="pg-tip">${rule}</p>
+      ${!money?`<p class="pg-tip pg-no-funds">${seller?'对方已用完金币。本轮仍需设置 1 枚底价。':'金币已用完，本轮请选择不购买。'}</p>`:''}
       <div class="pg-sum">
         ${button('minus','−','ghost')}
-        <label>${coin}<input aria-label="我的出价" type="number" min="0" max="${money}" step="1" inputmode="numeric" data-pg="bidText" value="${start}"></label>
+        <label>${coin}<input aria-label="${seller?'我的底价':'我的出价'}" type="number" min="${lower}" max="${upper}" step="1" inputmode="numeric" data-pg="bidText" value="${start}" ${upper===lower?'readonly':''}></label>
         ${button('plus','+','ghost')}
       </div>
-      <input type="range" min="0" max="${money}" step="1" value="${start}" data-pg="range" aria-label="拖动调整出价">
+      <input type="range" min="${lower}" max="${upper}" step="1" value="${start}" data-pg="range" aria-label="拖动调整金额" ${upper===lower?'disabled':''}>
       <div class="pg-presets">
-        ${[.1,.25,.5,1].map((f,i)=>button('part'+i,['一成','四分之一','一半','全部'][i],'small ghost',!money)).join('')}
+        ${[.1,.25,.5,1].map((f,i)=>button('part'+i,['一成','四分之一','一半','全部'][i],'small ghost',upper===lower)).join('')}
       </div>
-      <p class="pg-tip">两人各出价一次，密封后不能改。价高者支付金币、享受权益，另一人兑现。同价流拍。</p>
       <div class="pg-row">
-        ${button('pass','不竞拍','ghost')}
+        ${seller?'':button('pass',split?'不购买':'不竞拍','ghost')}
         ${button('bid','密封出价','primary')}
       </div>
     </div>
   </section>`);
   const amount=el(s,'bidText'), range=el(s,'range');
   function show(value){
-    const valid=Number.isInteger(value)&&value>=0&&value<=money;
-    range.value=String(valid?value:0);
-    el(s,'minus').disabled=value<=0 || !valid;
-    el(s,'plus').disabled=value>=money || !valid;
+    const valid=Number.isInteger(value)&&value>=lower&&value<=upper;
+    range.value=String(valid?value:lower);
+    el(s,'minus').disabled=value<=lower || !valid || !!s.busy;
+    el(s,'plus').disabled=value>=upper || !valid || !!s.busy;
     el(s,'bid').disabled=!valid||value===0||!!s.busy;
-    setText(s,'bid',valid? '出价 '+value+' 枚' : '请输入有效金额');
+    if(!seller)el(s,'pass').disabled=!!s.busy;
+    setText(s,'bid',valid? (seller?'密封底价 ':'出价 ')+value+' 枚' : '请输入有效金额');
   }
   const set=n=>{if(!s.busy){amount.value=String(n);show(n);}};
   bind(s,amount,'input',()=>show(amount.valueAsNumber));
   bind(s,range,'input',()=>set(range.valueAsNumber));
   on(s,'minus',()=>set(amount.valueAsNumber-1));
   on(s,'plus',()=>set(amount.valueAsNumber+1));
-  [.1,.25,.5,1].forEach((f,i)=>on(s,'part'+i,()=>set(Math.ceil(money*f))));
-  on(s,'bid',()=>send(s,{type:'bid',amount:amount.valueAsNumber},'bid'));
-  on(s,'pass',()=>send(s,{type:'bid',amount:0},'pass'));
-  show(start);
-  s.update=()=>patch(s,'other',current(s).done[other(s)] ? tag('对方已出价','mint'):tag('密封竞拍中','yellow'));
+  [.1,.25,.5,1].forEach((f,i)=>on(s,'part'+i,()=>set(Math.max(lower,Math.ceil(money*f)))));
+  function offer(value,key){
+    if(s.busy)return;
+    const task=send(s,{type:'bid',amount:value},key);
+    s.update();return task;
+  }
+  on(s,'bid',()=>offer(amount.valueAsNumber,'bid'));
+  on(s,'pass',()=>offer(0,'pass'));
+  s.update=()=>{
+    amount.readOnly=!!s.busy||upper===lower;
+    range.disabled=!!s.busy||upper===lower;
+    show(amount.valueAsNumber);
+    const otherDone=current(s).done[other(s)];
+    patch(s,'other',otherDone?tag('对方已密封','mint'):tag(split&&!seller?'对方在定底价':'对方在出价','yellow'));
+  };
 }
 
 function recap(s,r){
@@ -584,12 +659,13 @@ function recap(s,r){
           <div class="pg-board"><canvas width="1200" height="840" data-pg="pic${i}" aria-label="${user(s,i)}画的肖像"></canvas></div>
           <figcaption>${who(s,i)} 画的 ${who(s,1-i)}</figcaption></figure>`).join('')}</div>`];
     case 2:
-      return ['橱窗重新开张',`<div class="pg-keys"><b>刚才展示的是</b><span>${r.items.map(esc).join(' ')}</span></div>
-        ${sides.map(i=>`<div class="pg-line"><b>${who(s,i)}</b>${tag('记对 '+r.scores[i]+' / 8','mint')}</div>
-          <div class="pg-memo-list">${r.answers[i].map(item=>`<span class="${r.items.includes(item)?'':'wrong'}">${esc(item)}</span>`).join('')}</div>`).join('')}`];
+      return ['橱窗重新开张',`<div class="pg-center"><b>刚才展示的是</b>${memoryStrip(s,r.items)}</div>
+        ${sides.map(i=>`<div class="pg-line"><b>${who(s,i)}</b>${tag('记对 '+r.scores[i]+' / '+r.items.length,'mint')}</div>
+          ${memoryStrip(s,r.answers[i],r.items)}`).join('')}`];
     case 3:
-      return ['三球定胜负',`<div class="pg-scorecard">${sides.map(i=>`
-        <div class="pg-line"><b>${who(s,i)} · 命中 ${r.scores[i]} 球</b><span class="pg-shotline">${shotTag(r.shots[i])}</span></div>
+      return ['投篮成绩单',`<div class="pg-scorecard">${sides.map(i=>`
+        <div class="pg-line"><b>${who(s,i)} · 命中 ${r.scores[i]} 球</b><span class="pg-shotline">${shotTag(r.shots[i],r.shots[i].length)}</span></div>
+        ${s.ctx.game.rules?`<div class="pg-shot-detail">${r.shots[i].map(shot=>tag(`${speeds[shot.speed]} +${shot.reward}`,shot.hit?'mint':'plain')).join('')}</div>`:''}
        `).join('')}</div>`];
     case 4:
       return [`口供对上了 ${r.matches} / ${r.questions.length}`,`<p class="pg-center pg-tip">每人交卷 +6，默契奖 +${Math.round(18*r.matches/r.questions.length)}</p><div class="pg-records">
@@ -600,6 +676,17 @@ function recap(s,r){
          </section>`).join('')}
        </div>`];
     case 5:
+      if(s.ctx.game.rules){
+        const seller=r.lot.author, buyer=1-seller;
+        const sold=r.winner===buyer;
+        return [sold?`${who(s,buyer)} 拍到啦！`:r.bids[buyer]?'未达到底价':'买方放弃购买',`
+          ${lotCard(s,r.lot,r.round,lotCount(s,r))}
+          <p class="pg-fulfil">${icon(s,'gift')} ${sold?`${who(s,buyer)} 支付 ${r.bids[buyer]} 枚，由 ${who(s,seller)} 兑现`:'本件流拍，双方都不扣金币'}</p>
+          <div class="pg-bids">
+            <div><b>${who(s,seller)}</b><span>底价 ${r.bids[seller]} 枚</span></div>
+            <div class="${sold?'won':''}"><b>${who(s,buyer)}</b><span>${r.bids[buyer]?'出价 '+r.bids[buyer]+' 枚':'不购买'}</span></div>
+          </div>`];
+      }
       return [r.winner===null ? r.bids[0]?'同价流拍':'双方都没出价' : `${who(s,r.winner)} 拍到啦！`,`
         ${lotCard(s,r.lot,r.round,lotCount(s,r))}
         ${r.winner===null?'':`<p class="pg-fulfil">${icon(s,'gift')} ${who(s,r.winner)} 享受，由 ${who(s,1-r.winner)} 兑现</p>`}
@@ -609,10 +696,12 @@ function recap(s,r){
 function result(s){
   const r=s.ctx.game.history.at(-1);
   const [title,detail]=recap(s,r);
-  const next=r.stage===0&&r.round===0?'交换画手':r.stage===5?
-    r.round+1>=lotCount(s,r)?'查看本局回忆':'下一件拍品':'下一关 · '+stages[r.stage+1];
+  const rounds=schedule(s), more=r.round+1<rounds[r.stage];
+  const nextIndex=rounds.findIndex((n,i)=>i>r.stage&&n>0);
+  const next=more?(r.stage===0?'交换画手':r.stage===5?'下一件拍品':'下一轮')
+    :nextIndex<0?'查看本局回忆':'下一关 · '+stages[nextIndex];
   body(s,`<section class="panel pg-pad pg-result">
-    <div class="pg-result-title">${tag('本轮揭晓','yellow')}<h3>${title}</h3></div>
+    <div class="pg-result-title">${tag(roundLabel(s),'yellow')}<h3>${title}</h3></div>
     ${detail}
     <div class="pg-reward">
       ${[0,1].map(i=>`<div><b>${who(s,i)}</b><span>${coin} ${r.delta[i]>0?'+':''}${r.delta[i]}</span></div>`).join('')}

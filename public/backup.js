@@ -3,9 +3,8 @@
 export const DATA_REPO = 'refrain97/pair-party-data';
 const ROOT = 'https://api.github.com/repos/' + DATA_REPO;
 const FORMAT = 'pair-party-archive-1';
-const MAX_BYTES = 550000;
+const MAX_BYTES = 970000;
 const PATH = /^games\/(\d{1,15})\.json$/;
-const ORDER = [2,1,1,1,1,10].flatMap((count,s)=>Array.from({length:count},(_,i)=>[s,i]));
 
 function check(pass, message='对局资料格式异常，已停止备份或读取') {
   if(!pass) throw new Error(message);
@@ -41,7 +40,7 @@ const drawing = rows => {
     return {at:stamp(s.at),color:s.color,width:s.width,points};
   },0);
 };
-const things = xs=>list(xs,8,value=>str(value,16));
+const things = (xs,size)=>list(xs,size,value=>str(value,16));
 const lotText = (value,limit) => {
   // The editor counts Unicode code points, including non-BMP emoji.
   const text=str(value,limit*2);
@@ -49,10 +48,26 @@ const lotText = (value,limit) => {
   return text;
 };
 
+// Only settings needed for replay belong in the archive. In particular the
+// host's word list, unused offers, custom photos and keys must stay out.
+function replayRules(input) {
+  const maximum=[20,3,5,3,12,10];
+  const rounds=list(input.rounds,6,x=>num(x,20));
+  check(rounds.every((n,i)=>n<=maximum[i]) && rounds[5]%2===0 && rounds.slice(0,5).some(Boolean));
+  const {memorySize,memorySeconds}=input;
+  check([4,6,8,10,12].includes(memorySize) && [10,15,20,30].includes(memorySeconds));
+  const shots=num(input.shots,10,1);
+  const speeds=list(input.speeds,3,x=>num(x,2),1);
+  check(new Set(speeds).size===speeds.length);
+  const settings={rounds,memorySize,memorySeconds,shots,speeds};
+  if(input.maxStrokes!=null) settings.maxStrokes=num(input.maxStrokes,150);
+  if(input.maxPoints!=null) settings.maxPoints=num(input.maxPoints,7000);
+  return settings;
+}
+
 // Positive field lists at every level, including stroke points. Neither the
 // current puzzle nor the room code, key, peer ID or cookies belong in Git.
-function round(row,i,lotCount) {
-  const [stage,round] = ORDER[i];
+function round(row,[stage,round],lotCount,rules) {
   check(row.stage===stage && row.round===round && row.endedAt>=row.startedAt);
   check(row.lotCount===undefined || row.lotCount===lotCount);
   const safe = {
@@ -60,32 +75,56 @@ function round(row,i,lotCount) {
     coins:pair(row.coins,coin),delta:pair(row.delta,x=>num(x,999,-999))
   };
   // Keep the original six-lot representation byte-compatible on re-projection.
-  if(lotCount===10) safe.lotCount=lotCount;
+  if(rules) {
+    check(row.version===3 && row.roundCount===rules.rounds[stage]);
+    Object.assign(safe,{version:3,lotCount,roundCount:rules.rounds[stage]});
+  } else if(lotCount===10) safe.lotCount=lotCount;
   if(row.submittedAt) safe.submittedAt = pair(row.submittedAt,x=>x===null ? null : stamp(x));
   switch(stage) {
     case 0:
       if(row.skippedBy!=null) safe.skippedBy=index(row.skippedBy);
+      if(rules) check(row.drawer===round%2);
       return {...safe,drawer:index(row.drawer),word:str(row.word),hint:str(row.hint),
         strokes:drawing(row.strokes),solved:flag(row.solved),
         guesses:list(row.guesses,20,g=>({at:stamp(g.at),text:str(g.text,48)}),0)};
     case 1: return {...safe,strokes:pair(row.strokes,drawing)};
-    case 2: return {...safe,items:things(row.items),options:list(row.options,16,x=>str(x,16)),
-      answers:pair(row.answers,things),scores:pair(row.scores,x=>num(x,8)),revealUntil:stamp(row.revealUntil)};
-    case 3: return {...safe,scores:pair(row.scores,x=>num(x,3)),shots:pair(row.shots,shots=>list(shots,3,s=>{
-      check(Number.isFinite(s.angle) && s.angle>=0 && s.angle<=360);
-      return {angle:s.angle,hit:flag(s.hit),at:stamp(s.at)};
-    }))};
+    case 2: {
+      const size=rules?.memorySize ?? 8;
+      return {...safe,items:things(row.items,size),options:things(row.options,2*size),
+        answers:pair(row.answers,x=>things(x,size)),scores:pair(row.scores,x=>num(x,size)),revealUntil:stamp(row.revealUntil)};
+    }
+    case 3: {
+      const count=rules?.shots ?? 3;
+      return {...safe,scores:pair(row.scores,x=>num(x,count)),shots:pair(row.shots,shots=>list(shots,count,s=>{
+        check(Number.isFinite(s.angle) && s.angle>=0 && s.angle<=360);
+        const shot={angle:s.angle,hit:flag(s.hit),at:stamp(s.at)};
+        if(rules) {
+          check(rules.speeds.includes(s.speed) && s.reward===(s.hit?[3,5,8][s.speed]:0));
+          Object.assign(shot,{speed:s.speed,reward:s.reward});
+        }
+        return shot;
+      }))};
+    }
     case 4: {
+      if(rules) safe.title=str(row.title);
       const questions=list(row.questions,6,q=>({text:str(q.text),options:list(q.options,4,x=>str(x))}),1);
       return {...safe,story:str(row.story,500),matches:num(row.matches,questions.length),questions,
         answers:pair(row.answers,xs=>list(xs,questions.length,x=>num(x,3)))};
     }
     case 5: {
-      const lot=lotCount===10
+      const lot=rules || lotCount===10
         ? {name:lotText(row.lot.name,24),desc:lotText(row.lot.desc??'',80),author:index(row.lot.author)}
         : {name:str(row.lot.name),desc:str(row.lot.desc??'',500)};
       check(lot.name.trim().length>0);
-      return {...safe,lot,winner:row.winner===null ? null : index(row.winner),bids:pair(row.bids,coin)};
+      const winner=row.winner===null ? null : index(row.winner);
+      const bids=pair(row.bids,coin);
+      if(rules) {
+        const {author,buyer}=row;
+        check(lot.author===author && buyer===1-author && bids[author]>=1);
+        check(winner===(bids[buyer]>=bids[author]?buyer:null));
+        Object.assign(safe,{author,buyer});
+      }
+      return {...safe,lot,winner,bids};
     }
   }
 }
@@ -93,17 +132,20 @@ function round(row,i,lotCount) {
 export function archiveOnly({game,names}) {
   check(game && ['play','result','end'].includes(game.phase) && Array.isArray(game.history) &&
     game.history.length>0, '先揭晓一轮游戏，再备份回忆');
+  const rules=game.rules ? replayRules(game.rules) : null;
   const lotCount=game.lotCount ?? game.history[0]?.lotCount ?? 6;
-  check(lotCount===6 || lotCount===10);
-  const length=ORDER.length-10+lotCount;
-  const current = ORDER.findIndex(([stage,n])=>stage===game.stage && n===game.round);
+  if(rules) check(game.version===3 && rules.rounds[5]===lotCount);
+  else check(game.version!==3 && (lotCount===6 || lotCount===10));
+  const rounds=rules?.rounds ?? [2,1,1,1,1,lotCount];
+  const order=rounds.flatMap((n,s)=>Array.from({length:n},(_,i)=>[s,i]));
+  const current = order.findIndex(([stage,n])=>stage===game.stage && n===game.round);
   const limit = current + (game.phase==='play'?0:1);
-  check(current>=0 && current<length && game.history.length===limit &&
-    (game.phase!=='end'||limit===length),'只能备份双方已揭晓的完整轮次');
-  const history = game.history.map((row,i)=>round(row,i,lotCount));
-  if(lotCount===10) {
+  check(current>=0 && game.history.length===limit &&
+    (game.phase!=='end'||limit===order.length),'只能备份双方已揭晓的完整轮次');
+  const history = game.history.map((row,i)=>round(row,order[i],lotCount,rules));
+  if(rules||lotCount===10) {
     const submitted=[0,0];
-    for(const row of history) if(row.stage===5) check(++submitted[row.lot.author]<=5);
+    for(const row of history) if(row.stage===5) check(++submitted[row.lot.author]<=lotCount/2);
   }
   const last = history.at(-1);
   const ended = game.phase==='end';
@@ -111,7 +153,7 @@ export function archiveOnly({game,names}) {
   check(startAt>0);
   return {names:pair(names,x=>str(x,80)),game:{
     startAt,phase:ended?'end':'result',stage:last.stage,round:last.round,coins:[...last.coins],history,
-    ...(lotCount===10 ? {lotCount} : {}),
+    ...(rules ? {version:3,configured:true,rules,lotCount} : lotCount===10 ? {lotCount} : {}),
     ...(ended ? {endedAt:stamp(game.endedAt || last.endedAt)} : {})
   }};
 }

@@ -4,7 +4,7 @@ const types={html:'text/html',css:'text/css',js:'text/javascript',mjs:'text/java
 createServer(async (req,res)=>{
   const path = new URL(req.url,'http://localhost').pathname.replace(/^\/pair-party\//,'/').replace(/^\/$/,'/index.html')
   try {
-    if(!/^\/(index.html|engine.mjs|public\/[a-z0-9-]+\.(js|css|svg))$/.test(path))throw 0
+    if(!/^\/(index.html|private.html|engine.mjs|public\/[a-z0-9-]+\.(js|css|svg))$/.test(path))throw 0
     const data=await readFile(new URL('.'+path, import.meta.url))
     res.writeHead(200,{'Content-Type':types[path.split('.').pop()]+'; charset=utf-8','Cache-Control':'no-store'})
     res.end(data)

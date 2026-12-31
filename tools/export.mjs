@@ -7,6 +7,7 @@ import {readFile,mkdir,chmod,lstat,writeFile,rename,rm} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {archiveOnly,assertPrivate,DATA_REPO,decodeBackup,listEntries} from '../public/backup.js';
+import {tileName} from '../public/tiles.js?v=3';
 
 const run = promisify(execFile);
 const base = fileURLToPath(new URL('../export',import.meta.url));
@@ -118,6 +119,9 @@ async function githubSource() {
 
 const labels=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会'];
 const pair=[0,1];
+const fileFor=(row,i)=>labels[row.stage]+'-'+
+  (row.version===3?'第'+String(row.round+1).padStart(2,'0')+'轮-':'')+(i+1)+'.svg';
+const speeds=['慢速','常速','快速'];
 function notes({names,game}) {
   const {history,coins}=game;
   const start=history[0].startedAt;
@@ -133,28 +137,37 @@ function notes({names,game}) {
     '第一轮开场时间（UTC）　'+new Date(start).toISOString(),
     (game.phase==='end'?'已完场':'进行中')+'　已揭晓 '+history.length+' 轮　余额 '+players(coins),
     '时间从第一轮开始计算，包含等候时间。画面请用同目录 SVG，逐笔坐标和原始毫秒时间见对局记录。'];
+  if(game.rules) {
+    const {rounds,memorySize,memorySeconds,shots}=game.rules;
+    rows.push('本局设置　'+rounds.flatMap((n,i)=>n?[labels[i]+' '+n+' 轮']:[]).join('　'));
+    if(rounds[2]) rows.push('每轮记忆 '+memorySize+' 件物品，用时 '+memorySeconds+' 秒。私人照片仅记录编号。');
+    if(rounds[3]) rows.push('每人每轮投篮 '+shots+' 球。');
+  }
   for(const r of history) {
-    const caption=labels[r.stage]+([0,5].includes(r.stage)?' · 第 '+(r.round+1)+' 轮':'');
+    const caption=labels[r.stage]+(r.roundCount>1||[0,5].includes(r.stage)?' · 第 '+(r.round+1)+' 轮':'');
     rows.push('',time(r.startedAt)+' — '+time(r.endedAt)+'　'+caption);
     switch(r.stage) {
       case 0:
         rows.push(namesLine[r.drawer]+' 画「'+line(r.word)+'」，'+namesLine[1-r.drawer]+(r.solved?' 猜中了':r.skippedBy!=null?' 本轮未猜中，'+namesLine[r.skippedBy]+' 选择跳过':' 未猜中'),
-          '画面　你画我猜-'+(r.drawer+1)+'.svg　共 '+r.strokes.length+' 笔');
+          '画面　'+fileFor(r,r.drawer)+'　共 '+r.strokes.length+' 笔');
+        if(r.hint)rows.push('提示　'+line(r.hint));
         for(const g of r.guesses)rows.push('　'+time(g.at)+'　「'+line(g.text)+'」');
         break;
       case 1:
-        for(const i of pair)rows.push(namesLine[i]+' 画的 '+namesLine[1-i]+'　盲画肖像-'+(i+1)+'.svg　共 '+r.strokes[i].length+' 笔');
+        for(const i of pair)rows.push(namesLine[i]+' 画的 '+namesLine[1-i]+'　'+fileFor(r,i)+'　共 '+r.strokes[i].length+' 笔');
         break;
       case 2:
-        rows.push('橱窗中的八件物品　'+r.items.join(' '));
-        for(const i of pair)rows.push(namesLine[i]+' 猜对 '+r.scores[i]+'/8　'+r.answers[i].join(' '));
+        rows.push('橱窗中的 '+r.items.length+' 件物品　'+r.items.map(tileName).join(' '));
+        for(const i of pair)rows.push(namesLine[i]+' 猜对 '+r.scores[i]+'/'+r.items.length+'　'+r.answers[i].map(tileName).join(' '));
         break;
       case 3:
         rows.push('命中次数　'+players(r.scores)+'　正上方为 0°');
         for(const s of r.shots.flatMap((shots,i)=>shots.map((shot,n)=>({...shot,i,n}))).sort((a,b)=>a.at-b.at))
-          rows.push('　'+time(s.at)+'　'+namesLine[s.i]+' 第 '+(s.n+1)+' 球　'+s.angle.toFixed(1)+'°　'+(s.hit?'命中':'未进'));
+          rows.push('　'+time(s.at)+'　'+namesLine[s.i]+' 第 '+(s.n+1)+' 球　'+s.angle.toFixed(1)+'°　'+(s.hit?'命中':'未进')+
+            (s.speed==null?'':'　'+speeds[s.speed]+' +'+s.reward));
         break;
       case 4:
+        if(r.title)rows.push(line(r.title));
         rows.push(line(r.story),'一致的口供　'+r.matches+'/'+r.questions.length);
         r.questions.forEach((q,i)=>{
           const answers=r.answers.map(a=>line(q.options[a[i]]));
@@ -164,8 +177,8 @@ function notes({names,game}) {
       case 5:
         rows.push(line(r.lot.name)+(r.lot.desc?'　'+line(r.lot.desc):''));
         if(r.lot.author!=null) rows.push('拍品由'+namesLine[r.lot.author]+'提出');
-        rows.push('密封出价　'+players(r.bids),
-          r.winner==null?(r.bids[0]?'同价流拍':'双方跳过'):namesLine[r.winner]+' 用 '+r.bids[r.winner]+' 枚金币拍下'+
+        rows.push(r.version===3?namesLine[r.author]+' 底价 '+r.bids[r.author]+'　'+namesLine[r.buyer]+' 出价 '+r.bids[r.buyer]:'密封出价　'+players(r.bids),
+          r.winner==null?(r.version===3?(r.bids[r.buyer]?'未达底价，流拍':'买方未出价'):(r.bids[0]?'同价流拍':'双方跳过')):namesLine[r.winner]+' 用 '+r.bids[r.winner]+' 枚金币拍下'+
             (r.lot.author==null?'':'，由'+namesLine[1-r.winner]+'兑现'));
         break;
     }
@@ -175,10 +188,10 @@ function notes({names,game}) {
 }
 
 function materials(run) {
-  const files={'对局记录.json':JSON.stringify(run,null,2)+'\n','取材手记.txt':notes(run)};
+  const files={'对局记录.json':JSON.stringify(run)+'\n','取材手记.txt':notes(run)};
   for(const row of run.game.history) {
-    if(row.stage===0)files['你画我猜-'+(row.drawer+1)+'.svg']=svg(row.strokes);
-    if(row.stage===1) for(const i of pair)files['盲画肖像-'+(i+1)+'.svg']=svg(row.strokes[i]);
+    if(row.stage===0)files[fileFor(row,row.drawer)]=svg(row.strokes);
+    if(row.stage===1) for(const i of pair)files[fileFor(row,i)]=svg(row.strokes[i]);
   }
   return files;
 }

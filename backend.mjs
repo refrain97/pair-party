@@ -4,6 +4,7 @@ import { act, newGame, view } from './engine.mjs'
 import { archiveOnly } from './public/backup.js'
 
 const MAX_BODY = 32768
+const CONFIG_BODY = 150000
 const REQUEST_LIFE = 5 * 60 * 1000
 const digest = value => createHash('sha256').update(value).digest('base64url')
 const matches = (value, secret) => typeof value === 'string' &&
@@ -19,17 +20,23 @@ function requireThat(ok, status, text) {
 function readBody(req) {
   requireThat(/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || ''),
     415, '请用 JSON 发送请求')
-  requireThat(!(Number(req.headers['content-length']) > MAX_BODY), 413, '本次操作太大')
+  const declared = Number(req.headers['content-length']) || 0
+  requireThat(declared <= CONFIG_BODY, 413, '本次操作太大')
+  let size = declared
   try {
     const input = req.body
     const text = Buffer.isBuffer(input) ? input.toString() :
       typeof input === 'string' ? input : JSON.stringify(input)
-    requireThat(Buffer.byteLength(text) <= MAX_BODY, 413, '本次操作太大')
+    size = Math.max(declared, Buffer.byteLength(text))
+    requireThat(size <= CONFIG_BODY, 413, '本次操作太大')
     const b = JSON.parse(text)
     requireThat(b && typeof b === 'object' && !Array.isArray(b), 400, '请求格式错误')
+    requireThat(size <= MAX_BODY || (b.op === 'action' && b.action?.type === 'configure' && b.side === 0),
+      413, '本次操作太大')
     return b
   } catch (err) {
     if (err instanceof Problem) throw err
+    requireThat(size <= MAX_BODY, 413, '本次操作太大')
     throw new Problem(400, '无法读取请求')
   }
 }
@@ -48,7 +55,21 @@ function ensureArchivable(text, secrets) {
   const compact = clean.toUpperCase().replace(/[\s-]/g, '')
   requireThat(!/(?:github_pat_|gh[oprsu]_)[\w-]{4,}|(?:bearer|token)\s+[\w.-]{6,}/i.test(clean) &&
     !secrets.some(secret => compact.includes(secret.toUpperCase())),
-    400, '请不要把邀请码或密钥填在昵称、拍品和猜词里')
+    400, '请不要把邀请码或密钥填在昵称、题库、拍品和猜词里')
+}
+function checkReview(review, secrets) {
+  if (Array.isArray(review?.customWords)) {
+    for (const item of review.customWords) {
+      ensureArchivable(item?.word, secrets)
+      ensureArchivable(item?.hint, secrets)
+    }
+  }
+  if (review?.photos !== undefined) {
+    requireThat(Array.isArray(review.photos) && review.photos.length <= 16 &&
+      review.photos.every(p => typeof p === 'string' && p.length <= 7200 &&
+        /^data:image\/jpeg;base64,[a-zA-Z0-9+/]+={0,2}$/.test(p)),
+      400, '请最多选择 16 张压缩后的 JPEG 照片')
+  }
 }
 function revealed(room) {
   return archiveOnly({ game: room.game, names: room.members.map(member => member.name) })
@@ -72,8 +93,28 @@ function project({ room, tag }, request, now) {
   const out = { side, accepted, serverTime: now, etag: revision,
     names: accepted ? room.members.map(m => m?.name || '') : ['', pending.name],
     pending: pending && side === 0 ? { name: pending.name, requestId: pending.requestId } : null }
-  if (accepted) out.game = view(room.game, side, now)
+  if (accepted) {
+    out.game = view(room.game, side, now)
+    // Immutable completed rounds are already on both devices. Never accept
+    // a client-supplied position across games or apply it to the stored log.
+    const { since } = request
+    if (since?.startAt === out.game.startAt && Number.isSafeInteger(since.count) &&
+        since.count >= 0 && since.count <= out.game.history.length) {
+      out.historyFrom = since.count
+      out.game.history = out.game.history.slice(since.count)
+      if (since.photos != null && since.photos !== '' && since.photos === out.game.photoVersion)
+        delete out.game.photos
+    }
+  }
   return out
+}
+
+// Completed rounds are append-only. Copy the active state for each CAS
+// attempt without duplicating every earlier drawing on each stroke.
+function writable(room) {
+  const next = structuredClone({ ...room, game: { ...room.game, history: [] } })
+  next.game.history = room.game.history.slice()
+  return next
 }
 
 function join(room, request, now) {
@@ -214,6 +255,15 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
   async function execute(request) {
     const { op } = request
     if (op === 'archive') return archive(request)
+    if (op === 'album') {
+      // A read-only archive key does not authorize access to the private album.
+      requireThat(request.side === 0, 403, '仅限房主本人设备读取相册')
+      const room = (await load(cached))?.room
+      requireThat(room?.members[0]?.device === request.device, 403, '请先用房主身份登录这台设备')
+      const result = await blob.album?.()
+      requireThat(Array.isArray(result?.photos), 503, '私人相册暂时不可用')
+      return { photos: result.photos }
+    }
     if (op === 'sync') {
       // Coalesce hot unchanged polls. Never serve a full view or authorize a
       // mutation on this shortcut. No heartbeats are written to the store.
@@ -239,7 +289,7 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
       if (!prev && createError) throw createError
       requireThat(prev || op === 'join', 403, '请先加入房间')
       const now = clock()
-      const room = prev ? structuredClone(prev.room) : {
+      const room = prev ? writable(prev.room) : {
         version: 1, members: [null, null], pending: null, recent: [[], []], game: newGame(now)
       }
       if (!update(room, request, now)) return project(prev, request, now)
@@ -340,7 +390,7 @@ export function createQuickApi(blob, env = process.env, clock = Date.now) {
       requireThat(found || free, 429, QUICK_FULL)
       const { slot, snapshot } = found || free
       const now = clock()
-      const room = found ? structuredClone(snapshot.room) : {
+      const room = found ? writable(snapshot.room) : {
         version: 1, quickId, expiresAt: now + QUICK_HOURS, writes: 0,
         members: [null, null], pending: null, recent: [[], []], game: newGame(now)
       }
@@ -427,15 +477,20 @@ function httpApi(blob, env, execute, clock, dedicated) {
         requireThat(typeof code === 'string' && /^P[2T][A-Z2-9]{18}$/.test(code),
           400, '请核对临时房邀请码')
         requireThat(!body.hostKey, 403, '临时房不需要房主密钥')
+        requireThat(body.op !== 'album', 403, '临时房不提供相册')
+        const photos = body.action?.review?.photos
+        requireThat(photos === undefined || (Array.isArray(photos) && !photos.length),
+          403, '临时房不能使用私人照片')
       }
       requireThat((body.side === 0 || body.side === 1) && isKey(body.device), 400, '设备标识或座位无效')
-      requireThat(['join','sync','approve','action','restart','archive'].includes(body.op), 400, '无法识别的操作')
+      requireThat(['join','sync','approve','action','restart','archive','album'].includes(body.op), 400, '无法识别的操作')
       limit?.(req, body.op)
       const host = !!dedicated && body.side === 0 && matches(body.hostKey, dedicated.hostKey)
       requireThat(!body.hostKey || host, 403, '请核对房主密钥')
       const secrets = [code, body.device, ...(dedicated ? [dedicated.hostKey] : [])]
       if (body.op === 'join') ensureArchivable(body.name, secrets)
       if (body.op === 'action' && body.action?.type === 'guess') ensureArchivable(body.action.text, secrets)
+      if (body.op === 'action' && body.action?.type === 'configure') checkReview(body.action.review, secrets)
       if (body.op === 'action' && body.action?.type === 'ready' && Array.isArray(body.action.lots)) {
         for (const lot of body.action.lots) {
           ensureArchivable(lot?.name, secrets)
@@ -445,7 +500,7 @@ function httpApi(blob, env, execute, clock, dedicated) {
       const result = await execute({
         op: body.op, side: body.side, host, code, device: digest('device/' + body.device),
         name: body.name, requestId: body.requestId, id: body.id, action: body.action,
-        startAt: body.startAt, etag: body.op === 'sync' ? body.etag : undefined
+        startAt: body.startAt, since: body.since, etag: body.op === 'sync' ? body.etag : undefined
       })
       reply(200, result)
     } catch (err) {

@@ -1,163 +1,280 @@
-import {catalog} from '../engine.mjs?v=2'
+import {catalog,checkPlan} from '../engine.mjs?v=3'
 import {icon} from './icons.js'
 import {art} from './art.js'
+import {memoryTile,validPhoto} from './tiles.js?v=3'
 
-// Review uses the engine's actual source order, never a second copy of the questions.
 const bank=catalog()
-const titles=['同伙口供','你画我猜','记忆橱窗']
-const sections=['cases','words','things']
-const caseNames=['消失的蛋糕','企鹅登门','借走月亮','十年后的家']
-const allIndices=a=>a.map((_,i)=>i)
-const total=bank.cases.reduce((sum,item)=>sum+item.questions.length,0)
-const key='pair-review-v2.'+[bank.words.length,bank.things.length,total].join('.')
-const empty=()=>({words:[],things:[],cases:[]})
-const full=()=>({words:allIndices(bank.words),things:allIndices(bank.things),cases:bank.cases.map((c,index)=>({index,questions:allIndices(c.questions)}))})
-const errors=state=>{
-  const {words,things,cases}=state
-  if(words.length<2)return '你画我猜至少需要两个词。'
-  const sets=words.map(i=>[bank.words[i].word,...bank.words[i].aliases])
-  if(!sets.some(s=>sets.some(t=>s.every(a=>!t.includes(a)))))return '这几个词答案重叠，再加一个不同的词吧。'
-  if(things.length<16)return '记忆橱窗至少需要 16 件物品。'
-  if(!cases.length)return '请为同伙口供至少保留一道问题。'
-  return ''
-}
-function encode(state){
-  const bits=[...bank.words.map((_,i)=>+state.words.includes(i)),...bank.things.map((_,i)=>+state.things.includes(i)),
-    ...bank.cases.flatMap((item,i)=>item.questions.map((_,j)=>+!!state.cases.find(c=>c.index===i)?.questions.includes(j)))]
-  return 'T2-'+bits.join('').match(/.{1,4}/g).map(s=>parseInt(s.padEnd(4,'0'),2).toString(16)).join('')
-}
-function decode(value){
-  const code=String(value||'').trim().toLowerCase()
-  if(!/^t2-[a-f0-9]+$/.test(code)||code.length!==encode(full()).length)return null
-  const bits=[...code.slice(3)].map(x=>parseInt(x,16).toString(2).padStart(4,'0')).join('')
-  let i=0
-  const test=()=>bits[i++]==='1',s=full()
-  s.words=s.words.filter(test);s.things=s.things.filter(test)
-  s.cases=s.cases.map(c=>({...c,questions:c.questions.filter(test)})).filter(c=>c.questions.length)
-  return errors(s)?null:s
+const exclusive=location.pathname.endsWith('/private.html')
+const key='pair-review-v3.'+(exclusive?'private':'public')
+const ids=a=>a.map((_,i)=>i)
+const range=n=>Array.from({length:n},(_,i)=>i+1)
+const plain=ids(bank.things).filter(i=>!/^xj|^pic/.test(bank.things[i]))
+const travel=ids(bank.things).filter(i=>/^xj/.test(bank.things[i]))
+const personal=ids(bank.things).filter(i=>/^pic/.test(bank.things[i]))
+const names=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
+const units=['题','轮','轮','轮','案','件 / 人']
+const sizes=[20,3,5,3,bank.cases.length,5]
+const sections=['plan','words','things','cases']
+const titles=['游戏安排','画题库','记忆橱窗','同伙口供']
+const allCases=()=>bank.cases.map((c,index)=>({index,questions:ids(c.questions)}))
+const counts=[10,1,2,1,2,10]
+const defaults=()=>({rules:{rounds:[...counts],memorySize:8,memorySeconds:20,shots:3,speeds:[0,1,2]},
+ words:ids(bank.words),customWords:[],things:[...plain],cases:allCases()})
+const clean=x=>String(x??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+const draw=(list,n)=>{const a=[...list];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a.slice(0,n).sort((x,y)=>x-y)}
+const changed=(a,i,on)=>on?[...new Set([...a,i])].sort((x,y)=>x-y):a.filter(x=>x!==i)
+const customText=words=>words.map(x=>x.word+(x.hint?'｜'+x.hint:'')).join('\n')
+const parseWords=s=>s.split(/\r?\n/).filter(x=>x.trim()).map(line=>{
+ const [word,...tail]=line.split(/[|｜]/);return {word:word.trim(),hint:tail.join(' ').trim()}
+})
+function forServer(state,photos){
+ const out=structuredClone(state)
+ const selected=personal.filter(i=>out.things.includes(i))
+ out.things=out.things.filter(i=>!personal.includes(i))
+ if(selected.length&&out.rules.rounds[2]){
+  out.photos=selected.map(i=>photos[personal.indexOf(i)])
+  out.things.push(...personal.slice(0,out.photos.length))
+ }
+ return out
 }
 let saved
 window.addEventListener('storage',e=>{if(e.key===key||e.key===null)saved=null})
 export function readReview(){
-  try{return saved||decode(localStorage.getItem(key))}catch{return saved||null}
+ try{return saved||JSON.parse(localStorage.getItem(key))}catch{return saved||null}
 }
-export function reviewDialog(box,{initial,onConfirm,close,toast,offline=false}){
-  const before=decode(new URLSearchParams(location.search).get('review'))
-  let state=structuredClone(before||initial||readReview()||full())
-  let tab=0,caseIndex=state.cases[0]?.index||0
-  const get=id=>box.querySelector('#'+id)
-  const summary=()=>[state.cases.reduce((n,x)=>n+x.questions.length,0),state.words.length,state.things.length]
-  const max=[total,bank.words.length,bank.things.length]
-  const qids=i=>state.cases.find(c=>c.index===i)?.questions||[]
-  box.innerHTML=`<div class="rev-top">
-     <div class="line"><h2 id="modalTitle">题库审核</h2><button class="ico" type="button" id="revClose" aria-label="放弃未保存的修改">${icon('x',22)}</button></div>
-     <p class="note">保留勾选项，去掉不想玩的题。开局时从中抽取。</p>
-     <div class="rev-tabs">${titles.map((title,i)=>`<button type="button" data-tab="${sections[i]}">${art([4,0,2][i],38)}<b>${title}</b><small></small></button>`).join('')}</div>
-    </div><div class="rev-scroll" id="revBody"></div>
-    <div class="rev-bottom">
-      <div class="line"><button id="transfer" class="mini">${icon('copy',15)}换设备用</button>
-        <button type="button" class="btn primary" id="saveReview">${icon('check',18)}确认选题</button></div>
-      <p role="status" id="revStatus"></p>
-    </div>`
-  const body=get('revBody')
-  function update(){
-    const count=summary()
-    box.querySelectorAll('[data-tab]').forEach((node,i)=>{
-      node.setAttribute('aria-pressed',i===tab)
-      node.querySelector('small').textContent=count[i]+' / '+max[i]
-    })
-    box.querySelectorAll('[data-case]').forEach((node,i)=>{
-      node.querySelector('small').textContent=qids(i).length+'/'+bank.cases[i].questions.length
-    })
-    const issue=errors(state)
-    get('revStatus').textContent=issue||(offline?'可复制选题链接，带到房主使用的浏览器。':'保存在当前浏览器，房主封存拍品时生效。')
-    get('revStatus').classList.toggle('error',!!issue)
-    get('saveReview').disabled=get('transfer').disabled=!!issue
+function transferValue(){
+ try{
+  const v=new URLSearchParams(location.search).get('review')
+  if(!v?.startsWith('P3-')||v.length>5000)return
+  const {rules,words,things,cases}=JSON.parse(atob(v.slice(3)))
+  const plan={rules,words,things,cases,customWords:[]}
+  if(!things.every(i=>plain.includes(i)))return
+  checkPlan(plan)
+  return plan
+ }catch{}
+}
+function pick(label,attr,options,value,unit=''){
+ return `<label class="plan-select">${label}<select ${attr}>${options.map(n=>`<option value="${n}" ${value===n?'selected':''}>${n+' '+unit}</option>`).join('')}</select></label>`
+}
+function customCheck(s){
+ const r=s.rules,n=r.rounds
+ if(!n.slice(0,5).some(Boolean))return '至少选一个能赚金币的游戏。'
+ if(n[0]&&s.words.length+s.customWords.length<n[0])return '画题少了 '+(n[0]-s.words.length-s.customWords.length)+' 个，请补选或减少题数。'
+ if(n[2]&&s.things.length<2*r.memorySize)return '记忆橱窗还需选 '+(2*r.memorySize-s.things.length)+' 张，含等量干扰项。'
+ if(!r.speeds.length)return '请至少开放一档投篮速度。'
+ if(n[4]&&s.cases.length<n[4])return '还差 '+(n[4]-s.cases.length)+' 个案件，请补选或减少案件数。'
+ return ''
+}
+
+export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=false,first='plan'}){
+ const photos=exclusive&&album?.length&&album.length<=16&&album.every(validPhoto)?album:[]
+ const pics=personal.slice(0,photos.length)
+ const state=structuredClone(transferValue()||initial||readReview()||defaults())
+ const r=state.rules,n=r.rounds
+ if(!initial&&!readReview()&&pics.length>=16)state.things=[...pics]
+ state.things=state.things.filter(i=>plain.includes(i)||exclusive&&(travel.includes(i)||pics.includes(i)))
+ if(!state.things.length)state.things=[...plain]
+ const get=id=>box.querySelector('#'+id)
+ let selectedOnly=false
+ let tab=first,caseIndex=state.cases[0]?.index||0,term='',busy=false
+ const qids=i=>state.cases.find(c=>c.index===i)?.questions||[]
+ const custom=()=>state.customWords.length
+ const amount=()=>state.words.length+custom()
+ const tabs=()=>[n.filter(Boolean).length+' 关',amount()+' 选 '+n[0],state.things.length+' 张',state.cases.length+' 选 '+n[4]]
+ box.innerHTML=`<div class="rev-top">
+  <div class="line"><h2 id="modalTitle">今晚怎么玩？</h2><button class="ico" id="revClose" aria-label="放弃未保存的修改">${icon('x',22)}</button></div>
+  <div class="rev-tabs">${titles.map((title,i)=>`<button type="button" data-tab="${sections[i]}"><b>${title}</b><small></small></button>`).join('')}</div>
+ </div><div class="rev-scroll" id="revBody"></div>
+ <div class="rev-bottom">
+  <div class="line"><button id="transfer" class="mini">${icon('copy',15)}换设备用</button><button class="btn primary" id="saveReview">${icon('check',18)}${live?'确定本局安排':'保存开局设置'}</button></div>
+  <p role="status" id="revStatus"></p>
+ </div>`
+ const body=get('revBody')
+ const hint=msg=>{get('revStatus').textContent=msg;get('revStatus').classList.add('error')}
+ function update(){
+  const text=tabs()
+  box.querySelectorAll('[data-tab]').forEach((b,i)=>{
+   b.setAttribute('aria-pressed',sections[i]===tab)
+   b.querySelector('small').textContent=text[i]
+  })
+  box.querySelectorAll('[data-case]').forEach((b,i)=>{
+   b.querySelector('small').textContent=qids(i).length+'/'+bank.cases[i].questions.length
+  })
+  const issue=customCheck(state)
+  const status=get('revStatus')
+  status.textContent=issue|| (tab==='words'&&n[0]===amount()?'画题全部入选，开局打乱顺序。':live?'确认后两人同步进入开场准备。':'保存在本浏览器，由房主带入游戏。')
+  status.classList.toggle('error',!!issue)
+  get('saveReview').disabled=busy||!!issue
+  get('transfer').disabled=busy||!!issue
+  if(get('wordCount'))get('wordCount').textContent='选中 '+amount()+' 个 · 本局 '+n[0]+' 题'
+  if(get('caseTotal'))get('caseTotal').textContent='选中 '+state.cases.length+' 案 · 本局 '+n[4]+' 案'
+  if(get('itemCount'))get('itemCount').textContent='已选 '+state.things.length+' 张 · 至少 '+r.memorySize*2+' 张'
+ }
+ const go=(k,label)=>`<button class="mini plan-link" data-go="${k}">${label} ›</button>`
+ function roundChoice(i){
+  return pick('<span class="sr-only">'+names[i]+'数量</span>','aria-label="'+names[i]+'数量" data-round="'+i+'"',[0,...range(sizes[i])],i===5?n[i]/2:n[i],units[i]).replace('0 '+units[i]+'</option>','跳过</option>')
+ }
+ const speedOptions=()=>['慢速 · 3 枚','常速 · 5 枚','快速 · 8 枚'].map((name,i)=>`<label class="speed-pick"><input type="checkbox" data-speed-option="${i}" ${r.speeds.includes(i)?'checked':''}>${name}</label>`).join('')
+ const memoryOptions=()=>`<div class="plan-row">${pick('每轮记','data-rule="memorySize"',[4,6,8,10,12],r.memorySize,'张')}${pick('时间','data-rule="memorySeconds"',[10,15,20,30],r.memorySeconds,'秒')}</div>`
+ function planBody(){
+  const desc=[
+   `<p>轮流作画，猜中各得 10 枚，跳过各得 3 枚。</p>${go('words','从 '+bank.words.length+' 个词里挑题或自己出题')}`,
+   '<p>两人同时画，落笔后墨迹隐藏。一起揭晓，各得 15 枚。</p>',
+   memoryOptions()+`<p>从 ${2*r.memorySize} 张中找回 ${r.memorySize} 张，保底 4 枚，每找对一张再得 2 枚。</p>${go('things',exclusive?'挑选旅行照片和物件':'挑选橱窗物件')}`,
+   `<div class="plan-row">${pick('每人每轮','data-rule="shots"',range(10),r.shots,'球')}</div><p>指针指向篮筐时投球。每轮保底 5 枚，每球自己选速度，命中另得下列金币。</p><div class="speed-row">${speedOptions()}</div>`,
+   `<p>分开答题，按一致比例计分。每案 6 至 24 枚。</p>${go('cases','从 '+bank.cases.length+' 个场景里选案件和问题')}`,
+   '<p>各自上架，只拍对方的。卖家写底价，买家出价，达到底价才成交，按买家出价扣币。出 0 放弃。</p>'
+  ]
+  return `<div class="plan-intro"><b>勾选要玩的关卡，再定数量</b><span><button data-preset="short">快速体验</button><button data-preset="normal">常规局</button></span></div>
+   <div class="plan-list">${names.map((name,i)=>`<div class="plan-card ${n[i]?'':'muted'}">
+    <div class="plan-row"><label><input type="checkbox" data-enable="${i}" ${n[i]?'checked':''}>${art(i,43)}<b>${name}</b></label>${roundChoice(i)}</div>
+    ${n[i]?'<div class="plan-info">'+desc[i]+'</div>':''}
+   </div>`).join('')}</div>`
+ }
+ const tick=(kind,i,yes,content)=>`<label class="rev-cell"><input type="checkbox" data-kind="${kind}" data-n="${i}" ${yes?'checked':''}><span>${content}</span></label>`
+ function caseBody(){
+  const item=bank.cases[caseIndex]
+  return `<div class="plan-row"><b id="caseTotal"></b>${roundChoice(4)}</div>
+   <div class="rev-tip">勾选哪些案子就从中抽取，选中数等于局数时全部玩到。</div>
+   <div class="rev-stories">${bank.cases.map((c,i)=>`<button type="button" data-case="${i}" aria-pressed="${caseIndex===i}">${clean(c.title||'案件 '+(i+1))} <small></small></button>`).join('')}</div>
+   <div class="rev-tip"><button class="mini" data-action="caseNone">全部清空</button><button class="mini" data-action="caseAll">全选案件</button><button class="mini" data-action="caseOnly">只玩本案</button></div>
+   <div class="rev-story">${item.story}</div>
+   <div class="rev-tip"><span>每案至少勾选 1 题才入选。</span><button class="mini" data-action="case">${qids(caseIndex).length?'排除本案':'选入整案'}</button></div>
+   <div class="rev-q">${item.questions.map(({text,options},i)=>tick('questions',i,qids(caseIndex).includes(i),
+    `<b>${i+1}. ${text}</b><span class="rev-answers">${options.map((o,k)=>`<span><i>${'ABCD'[k]}</i>${o}</span>`).join('')}</span>`)).join('')}</div>`
+ }
+ function wordList(){
+  const cats=[...new Set(bank.words.map(w=>w.hint.split(' · ')[1]))]
+  return cats.map(name=>{
+   const group=ids(bank.words).filter(i=>{
+    const w=bank.words[i]
+    return (!selectedOnly||state.words.includes(i))&&w.hint.split(' · ')[1]===name&&[w.word,w.hint,...w.aliases].some(t=>t.includes(term))
+   })
+   if(!group.length)return ''
+   return `<section><div class="rev-tip"><b>${clean(name)} · ${group.length}</b><button class="mini" data-category="${group.join(',')}">${group.every(i=>state.words.includes(i))?'本组清空':'本组全选'}</button></div>
+   <div class="rev-words">${group.map(i=>{const w=bank.words[i];return tick('words',i,state.words.includes(i),'<b>'+clean(w.word)+'</b>'+(w.aliases.length?'<small>'+clean(w.aliases.join('、'))+'</small>':''))}).join('')}</div></section>`
+  }).join('')||'<p class="note">没有这个词，可以在上面自己出题。</p>'
+ }
+ function wordsBody(){
+  return `<div class="plan-row"><b id="wordCount"></b>${roundChoice(0)}</div>
+   <p class="rev-tip">题库共 ${bank.words.length} 个词。想指定 10 题就先清空，再勾 10 个。灰色小字也算猜中。</p>
+   <label class="custom-words"><b>自己出题</b>　每行一个，提示可选，竖线分隔
+   <textarea class="textbox" rows="2" id="customWords" placeholder="草原骑马｜四个字，旅途中的事&#10;第一次约会">${clean(customText(state.customWords))}</textarea></label>
+   <div class="rev-tip word-actions"><button class="mini" data-action="clearWords" data-toggle="words">清空内置词</button><button data-action="pickWords">抽足 ${n[0]||10} 题</button><button class="mini" data-action="allWords">全选内置词</button></div>
+   <div class="word-search"><input type="search" id="wordSearch" class="textbox" placeholder="搜索词语、分类或别名" value="${clean(term)}"><button data-action="selected" aria-pressed="${selectedOnly}">${selectedOnly?'返回全部':'只看已选'}</button></div><div id="wordList">${wordList()}</div>`
+ }
+ function thingsBody(){
+  const group=(arr,title)=>arr.length?`<div class="rev-tip"><b>${title} · ${arr.length}</b><button data-group="${arr.join(',')}" class="mini">${arr.every(i=>state.things.includes(i))?'本组清空':'本组全选'}</button></div>
+   <div class="rev-things ${arr===plain?'':'postcards'}">${arr.map(i=>tick('things',i,state.things.includes(i),memoryTile(bank.things[i],0,photos))).join('')}</div>`:''
+  return `<div class="plan-row"><b id="itemCount"></b>${roundChoice(2)}</div>${memoryOptions()}
+   <div class="rev-tip"><span>展示和干扰各 ${r.memorySize} 张，每轮重新抽取。</span><button class="mini" data-action="clearThings">清空全部</button></div>
+   <div class="item-switch">${pics.length?'<button data-action="photoOnly">只用新疆实拍</button>':''}${exclusive?'<button data-action="travelOnly">只用旅行插画</button>':''}<button data-action="plainOnly">只用小物件</button></div>
+   ${exclusive?(pics.length?'<p class="rev-tip">选中的实拍缩略图会同步给已获准的搭档，回忆册在本机显示。</p>':'<p class="rev-tip">房主从专属票入场后可选新疆实拍。</p>')+group(pics,'新疆九日 · 实拍')+group(travel,'旅途插画'):''}
+   ${group(plain,'随身小物')}`
+ }
+ function load(reset=true){
+  const top=body.scrollTop
+  body.innerHTML=({plan:planBody,words:wordsBody,things:thingsBody,cases:caseBody})[tab]()
+  body.scrollTop=reset?0:top
+  update()
+ }
+ function setCase(numbers){
+  state.cases=state.cases.filter(c=>c.index!==caseIndex)
+  if(numbers.length)state.cases.push({index:caseIndex,questions:numbers.sort((x,y)=>x-y)})
+  state.cases.sort((a,b)=>a.index-b.index)
+ }
+ body.oninput=e=>{
+  if(e.target.id==='customWords'){state.customWords=parseWords(e.target.value);update()}
+  if(e.target.id==='wordSearch'){term=e.target.value.trim();get('wordList').innerHTML=wordList()}
+ }
+ body.onchange=e=>{
+  const el=e.target,d=el.dataset,{kind,n:i}=d
+  if(d.enable!=null){n[d.enable]=el.checked?counts[d.enable]:0;if(!n[3]&&!r.speeds.length)r.speeds=[1]}
+  else if(d.round!=null){n[d.round]=Number(el.value)*(d.round==='5'?2:1);if(!n[3]&&!r.speeds.length)r.speeds=[1]}
+  else if(d.rule)r[d.rule]=Number(el.value)
+  else if(d.speedOption!=null){r.speeds=changed(r.speeds,+d.speedOption,el.checked);update();return}
+  else if(kind==='questions'){
+   setCase(changed(qids(caseIndex),+i,el.checked))
+   body.querySelector('[data-action="case"]').textContent=qids(caseIndex).length?'排除本案':'选入整案'
+   update();return
+  }else if(kind==='words'||kind==='things'){
+   state[kind]=changed(state[kind],+i,el.checked)
+   for(const b of body.querySelectorAll('[data-category],[data-group]')){
+    const arr=b.dataset.category||b.dataset.group
+    b.textContent=arr.split(',').every(ix=>state[b.dataset.category?'words':'things'].includes(+ix))?'本组清空':'本组全选'
+   }
+   update();return
+  }else return
+  load(false)
+ }
+ body.onclick=e=>{
+  const b=e.target.closest('button')
+  if(!b)return
+  const d=b.dataset
+  if(d.go){tab=d.go;load();return}
+  if(d.case!=null){caseIndex=Number(d.case);load(false);return}
+  if(d.preset)n.splice(0,6,...(d.preset==='short'?[2,1,1,1,1,2]:counts))
+  if(d.category||d.group){
+   const group=(d.category||d.group).split(',').map(Number),k=d.category?'words':'things'
+   const add=!group.every(i=>state[k].includes(i))
+   for(const i of group)state[k]=changed(state[k],i,add)
   }
-  function tick(kind,i,yes,content,cls=''){
-    return `<label class="rev-cell ${cls}"><input type="checkbox" data-kind="${kind}" data-n="${i}" ${yes?'checked':''}><span>${content}</span></label>`
+  switch(d.action){
+   case 'case':setCase(qids(caseIndex).length?[]:ids(bank.cases[caseIndex].questions));break
+   case 'caseNone':state.cases=[];break
+   case 'caseOnly':state.cases=[];setCase(ids(bank.cases[caseIndex].questions));n[4]=1;break
+   case 'caseAll':state.cases=allCases();break
+   case 'selected':selectedOnly=!selectedOnly;break
+   case 'clearWords':selectedOnly=false;state.words=[];term='';break
+   case 'allWords':state.words=ids(bank.words);term='';break
+   case 'pickWords':{
+     selectedOnly=true
+     n[0]||=10
+     const used=new Set(state.customWords.map(x=>x.word))
+     const keep=amount()<n[0]?state.words:[]
+     for(const i of keep)for(const k of [bank.words[i].word,...bank.words[i].aliases])used.add(k)
+     state.words=keep.concat(draw(ids(bank.words).filter(i=>{
+       const w=bank.words[i],keys=[w.word,...w.aliases]
+       if(keys.some(t=>used.has(t)))return false
+       for(const k of keys)used.add(k)
+       return true
+     }),Math.max(0,n[0]-custom()-keep.length)))
+     term='';break
+   }
+   case 'clearThings':state.things=[];break
+   case 'photoOnly':state.things=[...pics];r.memorySize=Math.min(r.memorySize,8);break
+   case 'travelOnly':state.things=[...travel];break
+   case 'plainOnly':state.things=[...plain];break
   }
-  function caseBody(){
-    const item=bank.cases[caseIndex]
-    return `<div class="rev-stories">${bank.cases.map((c,i)=>`<button type="button" data-case="${i}" aria-pressed="${caseIndex===i}">${caseNames[i]||'案件 '+(i+1)} <small></small></button>`).join('')}</div>
-    <div class="rev-story">${item.story}</div>
-    <div class="rev-tip"><span>每局抽一个故事，按答题比例计分。</span><button class="mini" data-toggle="case">${qids(caseIndex).length?'排除本案':'选回整案'}</button></div>
-    <div class="rev-q">${item.questions.map(({text,options},i)=>tick('questions',i,qids(caseIndex).includes(i),
-      `<b>${i+1}. ${text}</b><span class="rev-answers">${options.map((o,k)=>`<span><i>${'ABCD'[k]}</i>${o}</span>`).join('')}</span>`)).join('')}</div>`
-  }
-  function wordsBody(){
-    const cats=[...new Set(bank.words.map(w=>w.hint.split(' · ')[1]))]
-    return `<div class="rev-tip"><span>抽两个不同的词，灰色小字也算猜中。</span><button class="mini" data-toggle="words">${state.words.length===max[1]?'清空词库':'全选词语'}</button></div>`+
-      cats.map((name,index)=>{
-        const ids=allIndices(bank.words).filter(i=>bank.words[i].hint.split(' · ')[1]===name)
-        return `<section><div class="rev-tip"><b>${name}</b><button class="mini" data-category="${ids.join(',')}">${ids.every(i=>state.words.includes(i))?'本组清空':'本组全选'}</button></div>
-        <div class="rev-words">${ids.map(i=>{const w=bank.words[i];return tick('words',i,state.words.includes(i),'<b>'+w.word+'</b>'+(w.aliases.length?'<small>'+w.aliases.join('、')+'</small>':''))}).join('')}</div></section>`
-      }).join('')
-  }
-  function thingsBody(){
-    return `<div class="rev-tip"><span>8 件展示物，另抽 8 件作干扰项。</span><button class="mini" data-toggle="things">${state.things.length===max[2]?'清空物品':'全选物品'}</button></div><div class="rev-things">${bank.things.map((it,i)=>tick('things',i,state.things.includes(i),it)).join('')}</div>`
-  }
-  function load(reset=true){
-    const top=body.scrollTop
-    body.innerHTML=[caseBody,wordsBody,thingsBody][tab]()
-    body.scrollTop=reset?0:top
-    update()
-  }
-  function setCase(ids){
-    state.cases=state.cases.filter(c=>c.index!==caseIndex)
-    if(ids.length)state.cases.push({index:caseIndex,questions:ids.sort((x,y)=>x-y)})
-    state.cases.sort((a,b)=>a.index-b.index)
-  }
-  function changed(a,i,on){return on?[...new Set([...a,i])].sort((x,y)=>x-y):a.filter(x=>x!==i)}
-  body.onchange=e=>{
-    const {kind,n}=e.target.dataset
-    if(kind==='questions'){
-      setCase(changed(qids(caseIndex),Number(n),e.target.checked))
-      body.querySelector('[data-toggle]').textContent=qids(caseIndex).length?'排除本案':'选回整案'
-    }else if(kind==='words'||kind==='things'){
-      state[kind]=changed(state[kind],Number(n),e.target.checked)
-      body.querySelector('[data-toggle]').textContent=kind==='words'?(state.words.length===max[1]?'清空词库':'全选词语'):(state.things.length===max[2]?'清空物品':'全选物品')
-      if(kind==='words'){
-        const group=e.target.closest('section').querySelector('button')
-        group.textContent=group.dataset.category.split(',').every(i=>state.words.includes(+i))?'本组清空':'本组全选'
-      }
-    }
-    update()
-  }
-  body.onclick=e=>{
-    const b=e.target.closest('button')
-    if(!b)return
-    if(b.dataset.case!=null){caseIndex=Number(b.dataset.case);load();return}
-    if(b.dataset.category){
-      const group=b.dataset.category.split(',').map(Number)
-      const add=!group.every(i=>state.words.includes(i))
-      for(const i of group)state.words=changed(state.words,i,add)
-    }else if(b.dataset.toggle==='case'){
-      setCase(qids(caseIndex).length?[]:allIndices(bank.cases[caseIndex].questions))
-    }else if(b.dataset.toggle){
-      const k=b.dataset.toggle
-      state[k]=state[k].length===bank[k].length?[]:full()[k]
-    }else return
-    load(false)
-  }
-  box.querySelectorAll('[data-tab]').forEach((b,i)=>b.onclick=()=>{tab=i;load()})
-  get('revClose').onclick=close
-  get('transfer').onclick=async()=>{
-    const url=new URL(offline?'https://refrain97.github.io/pair-party/':location.origin+location.pathname)
-    url.searchParams.set('review',encode(state))
-    body.innerHTML=`<div class="stack rev-transfer"><h3>把选题带到另一台设备</h3><p>用房主玩游戏的浏览器打开下方链接，点「确认选题」。再从同一入口打开房主票或创建房间。</p><p class="note">链接只含勾选范围，不含房主身份或邀请码。两个平台的浏览器记录互相独立。</p><textarea class="textbox" rows="4" readonly></textarea><button class="btn sun" id="revCopy">复制选题链接</button><button class="mini" id="revReturn">继续审核</button></div>`
-    body.scrollTop=0
-    const area=body.querySelector('textarea');area.value=url.href
-    get('revReturn').onclick=()=>load()
-    get('revCopy').onclick=async()=>{
-      try{await navigator.clipboard.writeText(url.href);get('revCopy').textContent='已复制'}catch{area.select();toast('请长按或用快捷键复制选题链接')}
-    }
-  }
-  get('saveReview').onclick=()=>{
-    if(errors(state)){update();return}
-    saved=state;let durable=true
-    try{localStorage.setItem(key,encode(state))}catch{durable=false}
-    onConfirm(state,durable)
-  }
-  load()
+  load(false)
+ }
+ box.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;load()})
+ get('revClose').onclick=close
+ if(exclusive)get('transfer').style.display='none'
+ get('transfer').onclick=()=>{
+  if(custom()||state.things.some(i=>!plain.includes(i)))return hint('个人词语和旅行卡不会打包进链接，请在房主设备上设置。')
+  const url=new URL(location.origin+location.pathname)
+  url.searchParams.set('review','P3-'+btoa(JSON.stringify({rules:state.rules,words:state.words,things:state.things,cases:state.cases})))
+  body.innerHTML='<div class="stack rev-transfer"><h3>把选题带到另一台设备</h3><p>用房主浏览器打开链接，点保存开局设置。链接只含玩法和通用选题范围。</p><textarea class="textbox" rows="5" readonly></textarea><button class="btn sun" id="revCopy">复制选题链接</button><button class="mini" id="revReturn">继续审核</button></div>'
+  body.scrollTop=0;const area=body.querySelector('textarea');area.value=url.href
+  get('revReturn').onclick=()=>load()
+  get('revCopy').onclick=async()=>{try{await navigator.clipboard.writeText(url.href);get('revCopy').textContent='已复制'}catch{area.select();toast('请长按复制选题链接')}}
+ }
+ get('saveReview').onclick=async()=>{
+  if(busy)return
+  try{
+   const plan=forServer(state,photos)
+   checkPlan(plan)
+   busy=true;update();get('saveReview').textContent='保存中…'
+   const snap=structuredClone(state)
+   const success=await onConfirm(plan)
+   if(success===false)throw Error('本局未能更新，请检查连接或双方准备状态。')
+   let durable=true;saved=snap
+   try{localStorage.setItem(key,JSON.stringify(snap))}catch{durable=false}
+   close()
+   toast(durable?live?'安排已同步，双方可以准备了':'开局设置已保存':'仅本页有效，请保持页面打开')
+   window.dispatchEvent(new Event('review-saved'))
+  }catch(err){busy=false;update();hint(err.message);get('saveReview').textContent='再次确认'}
+ }
+ load()
 }

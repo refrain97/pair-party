@@ -86,3 +86,40 @@
   .lots-item{grid-template-columns:34px minmax(0,1fr)}
   .lots-item input::placeholder{font-size:14px}
 }
+.lots-rules{border-bottom:var(--lot-line);padding-bottom:12px}
+.lots-rules .lots-topline{margin:0 0 9px}
+.lots-rules .lots-topline>b{font-size:16px}
+.lots-rules .mini{color:#38549c}
+.lots-games{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.lots-games>span{
+  display:flex;align-items:center;justify-content:space-between;gap:3px;
+  background:#fff1cb;border-radius:9px;padding:6px 9px;font-size:13px;font-weight:750
+}
+.lots-games b{white-space:nowrap;font-size:12px;color:#76502a}
+.lots-rules p{margin-top:8px}
+.lots-status{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
+.lots-status span{
+  text-align:center;font-weight:800;font-size:13px;background:#efeef5;padding:7px;
+  min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:10px
+}
+.lots-status .sealed{background:#c4f4df}
+.lots-ideas{background:#eef3ff;border-radius:13px;padding:9px 12px;margin:9px 0 0}
+.lots-ideas>summary{display:flex;align-items:center;gap:5px;font-size:14px;font-weight:850;cursor:pointer;list-style:none}
+.lots-ideas>summary::-webkit-details-marker{display:none}
+.lots-ideas summary>span{font-size:12px;color:#38549c;margin-left:auto}
+.lots-ideas[open] summary>span{font-size:0}
+.lots-ideas[open] summary>span:after{content:'收起';font-size:12px}
+.lots-ideas p{padding:7px 0}
+.lots-ideas>div{display:flex;flex-wrap:wrap;gap:6px}
+.lots-ideas button{border:1.5px solid #516a99;border-radius:16px;padding:6px 9px;color:#324775;background:#fff;font-size:13px;line-height:1.3}
+.lots-ideas button.chosen{background:#c3f7dc;opacity:1;color:var(--ink);border-color:var(--ink)}
+.lots-ideas button.chosen:before{content:"✓ "}
+.lots-sealed .lots-rules+.lots-status{margin-bottom:16px}
+@media(max-width:530px){
+  .lots-games{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .lots-games>span{font-size:12px}
+  .lots-games b{font-size:11px}
+  .lots-rules .lots-note{font-size:11px}
+  .lots-ideas{padding:9px}
+  .lots-ideas button{font-size:12px;padding:7px 9px}
+}

@@ -44,7 +44,7 @@ export async function connect({code,side,receive,status,manual=false}){
     c.on('data',p=>{
       incoming=incoming.then(async()=>{
         if(closed||stopped)return
-        if(!(p instanceof ArrayBuffer)||p.byteLength<30||p.byteLength>650000)return drop()
+        if(!(p instanceof ArrayBuffer)||p.byteLength<30||p.byteLength>1200000)return drop()
         let msg
         try{
           const json=await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(p,0,12)},key,p.slice(12))

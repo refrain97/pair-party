@@ -3,7 +3,7 @@
 const UTF8 = new TextEncoder();
 const text = new TextDecoder('utf-8',{fatal:true});
 const localOnly = '两台设备要连同一个 Wi-Fi，浏览器需允许访问本地网络。访客网络可能隔离设备。';
-const maxPacket = 650000;
+const maxPacket = 1200000;
 const fragment = 12000;
 const waiting = n => '请保留这个页面，等待'+n+'。';
 const random = n => crypto.getRandomValues(new Uint8Array(n));

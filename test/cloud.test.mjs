@@ -75,7 +75,7 @@ function fixture() {
       let raw
       const res = {setHeader(k,v) { headers[k] = v }, end(s) { raw = s }}
       await api(req, res)
-      assert.equal(res.statusCode, expected, (body?.op || 'request') + ' — ' + raw)
+      assert.equal(res.statusCode, expected, (body?.op || 'request') + ' — ' + (raw || '').slice(0,180))
       assert.match(headers['Cache-Control'], /no-store/)
       if (expected === 204) return headers
       for (const secret of [env.PAIR_HOST, env.PAIR_CODE, owner.device, guest.device]) {
@@ -536,4 +536,98 @@ test('warm quick-room join rate limit does not turn retries into persistent writ
   tick(5000)
   await send({...owner,op:'join'})
   assert.equal(stats().writes,1)
+})
+
+// Container-only JPEG test vector, never a personal photo. The engine checks
+// the dimensions and envelope; neither server nor mock decoder reads pixels.
+const photo = 'data:image/jpeg;base64,' + Buffer.concat([
+  Buffer.from([255,216,255,192,0,8,8,0,1,0,1,1,255,218,0,6,0,0,0,0]),
+  Buffer.alloc(4900,99),Buffer.from([255,217])
+]).toString('base64')
+const privatePlan = {
+  rules:{rounds:[1,0,1,0,0,0],memorySize:4,memorySeconds:10,shots:2,speeds:[0,2]},
+  words:[], customWords:[{word:'牵着手散步', hint:'回家的路'}],
+  photos:Array(16).fill(photo)
+}
+test('album requires the bound owner device; host key alone, guest or quick endpoint cannot access it', async()=>{
+  const {send,blob,join,stats}=fixture()
+  let calls=0
+  blob.album=async()=>{calls++;return {photos:[photo],internal:'private details'}}
+  const query={...owner,op:'album'}
+  await send({...reader,op:'album'},403)
+  await join()
+  const before=stats().version
+  await send({...reader,op:'album'},403)
+  await send({...guest,op:'album'},403)
+  assert.equal(calls,0)
+  assert.deepEqual(await send(query),{photos:[photo]})
+  assert.equal(calls,1)
+  assert.equal(stats().version,before)
+  await send({...host,device:reader.device,op:'join'})
+  await send(query,403)
+  assert.deepEqual(await send({...reader,op:'album'}),{photos:[photo]})
+  const quick=quickFixture()
+  await quick.send(query,403)
+  await quick.send({...owner,op:'action',action:{type:'configure',review:{photos:[photo]}}},403)
+  assert.equal(quick.stats().reads,0)
+  blob.album=async()=>{throw new Error(photo)}
+  assert.ok(!JSON.stringify(await send({...reader,op:'album'},503)).includes('base64'))
+})
+
+test('configure-only body limit, photo version hints, immutable history deltas and no personal bytes in archive',async()=>{
+  const {catalog}=await import('../engine.mjs')
+  const {send,join,state,tick}=fixture()
+  const {game}=await join()
+  const plan={...privatePlan,things:catalog().things.flatMap((x,i)=>x.startsWith('pic')?[i]:[])}
+  const cfg=review=>action(owner,game,{type:'configure',review})
+  const large=cfg(plan)
+  assert.ok(Buffer.byteLength(JSON.stringify(large))>32768)
+  await send({...large,action:{...large.action,type:'ready'}},413)
+  await send({...large,pad:'x'.repeat(150000)},413)
+  await send(cfg({...plan,photos:[photo+'x'.repeat(7500)]}),400)
+  await send(cfg({...plan,photos:[...plan.photos,photo]}),400)
+  await send(cfg({...plan,photos:['data:text/plain;base64,AA==']}),400)
+  await send(cfg({...plan,customWords:[{word:'小小的愿望',hint:env.PAIR_HOST}]}),400)
+  await send(cfg({...plan,customWords:[{word:env.PAIR_CODE.toLowerCase(),hint:''}]}),400)
+  const configured=await send(large)
+  assert.equal(configured.game.photos.length,16)
+  assert.equal(configured.game.version,3)
+  const {startAt,photoVersion}=configured.game
+  assert.ok(photoVersion)
+  const since={startAt,count:0,photos:photoVersion}
+  const sync=hint=>send({...guest,op:'sync',since:hint})
+  assert.equal((await sync(since)).game.photos,undefined)
+  assert.equal((await sync({...since,photos:'stale'})).game.photos.length,16)
+  assert.equal((await sync({...since,startAt:startAt-1})).game.photos.length,16)
+  let current=configured
+  async function move(who,body) {current=await send(action(who,current.game,body))}
+  const ready=async()=>{
+    for(const who of [owner,guest])await move(who,{type:'ready',lots:[]})
+  }
+  await ready()
+  await move(guest,{type:'guess',text:'牵着手散步'})
+  const first=await sync(since)
+  assert.equal(first.historyFrom,0)
+  assert.equal(first.game.history.length,1)
+  await ready()
+  const answers=state().game.current.items
+  assert.ok(answers.every(x=>/^pic\d\d$/.test(x)))
+  tick(10001)
+  await move(owner,{type:'memory',answers})
+  await move(guest,{type:'memory',answers})
+  await ready()
+  const next=await sync({...since,count:1})
+  assert.equal(next.historyFrom,1)
+  assert.equal(next.game.history.length,1)
+  assert.equal(next.game.history[0].stage,2)
+  assert.ok(!JSON.stringify(next).includes('base64'))
+  assert.equal((await sync({...since,count:50})).game.history.length,2)
+  const data=await send({...reader,startAt})
+  assert.deepEqual(data.game.rules,configured.game.rules)
+  assert.equal(data.game.lotCount,0)
+  assert.doesNotMatch(JSON.stringify(data),/base64|photoVersion|photos|review|customWords/)
+  assert.equal(data.game.history.length,2)
+  const nextGame=await send({...owner,op:'restart',id:'again',startAt,since:{...since,count:2}})
+  assert.equal(nextGame.historyFrom,undefined)
+  assert.deepEqual(await send({...reader,startAt}),data)
 })
