@@ -124,6 +124,27 @@ test('HTTP and origin checks reject invalid requests before storage, and mask st
   await send({ ...host, op:'join' }, 429)
 })
 
+test('both cloud endpoints accept production and fallback site preflights only for exact origins', async () => {
+  for (const factory of [createRoomApi,createQuickApi]) {
+    const api = factory({}, env)
+    for (const origin of ['https://pair-party-r97.vercel.app','https://pair-party-r97-sync.vercel.app',
+      'https://refrain97.github.io','https://pair-party-r97-sync.vercel.app.evil.test']) {
+      const headers = {}
+      const res = { setHeader(k,v) { headers[k] = v }, end() {} }
+      await api({method:'OPTIONS',headers:{origin,host:'www.example',
+        'access-control-request-headers':'content-type,x-requested-with'}},res)
+      if (origin.endsWith('evil.test')) {
+        assert.equal(res.statusCode,403)
+        assert.equal(headers['Access-Control-Allow-Origin'],undefined)
+      } else {
+        assert.equal(res.statusCode,204)
+        assert.equal(headers['Access-Control-Allow-Origin'],origin)
+        assert.match(headers['Access-Control-Allow-Headers'],/x-requested-with/i)
+      }
+    }
+  }
+})
+
 test('guest-first join, duplicate join and approval, host recovery, guest replacement and revocation', async () => {
   const { send, stats } = fixture()
   const first = await send({ ...guest, op:'join' })
@@ -157,6 +178,42 @@ test('guest-first join, duplicate join and approval, host recovery, guest replac
   await send({ ...guest, op:'sync', etag:b.etag },403)
   assert.equal((await send({ ...phone, op:'sync', etag:waiting.etag })).accepted, true)
 })
+
+for (const make of [fixture,quickFixture]) {
+  test(make.name+' only the bound host can dismiss the exact pending request without revoking a seat', async () => {
+    const {send,stats}=make()
+    const version=()=>stats().writes??stats().version
+    await send({...(make===fixture?host:owner),op:'join'})
+    await send({...guest,op:'join'})
+    const first=await send({...owner,op:'sync'})
+    const dismiss={...owner,op:'dismiss',requestId:first.pending.requestId}
+    await send({...dismiss,device:phone.device},403)
+    await send({...dismiss,...guest},403)
+    await send({...dismiss,requestId:''},400)
+    await send({...dismiss,requestId:'x'.repeat(36)},409)
+    const cleared=await send(dismiss)
+    assert.equal(cleared.pending,null)
+    assert.deepEqual(cleared.game,first.game)
+    await send({...guest,op:'sync'},403)
+    await send({...dismiss,op:'approve'},409)
+    await send({...guest,op:'join'})
+    const next=await send({...owner,op:'sync'})
+    assert.notEqual(next.pending.requestId,dismiss.requestId)
+    const before=version()
+    assert.deepEqual(await send(dismiss),next)
+    assert.equal(version(),before)
+    const accepted=await send({...owner,op:'approve',requestId:next.pending.requestId})
+    await send({...dismiss,requestId:next.pending.requestId},409)
+    await send({...phone,op:'join'})
+    const replacement=await send({...owner,op:'sync'})
+    await send({...guest,op:'dismiss',requestId:replacement.pending.requestId},403)
+    const keep=await send({...dismiss,requestId:replacement.pending.requestId})
+    assert.deepEqual(keep.names,accepted.names)
+    assert.deepEqual(keep.game,accepted.game)
+    assert.equal((await send({...guest,op:'sync'})).accepted,true)
+    await send({...phone,op:'sync'},403)
+  })
+}
 
 test('pending expiry changes owner revision and stale IDs do not authorize the next guest', async () => {
   const { send, tick } = fixture()

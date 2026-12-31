@@ -36,7 +36,7 @@ const db=new Promise((resolve,reject)=>{
 export async function query(table,method,...args){
   if(exclusive&&table==='rooms')table='personal'
   if(exclusive&&table==='reels')table='journal'
-  const tx=(await db).transaction(table,method==='put'?'readwrite':'readonly')
+  const tx=(await db).transaction(table,(method==='put'||method==='add')?'readwrite':'readonly')
   return new Promise((resolve,reject)=>{
     const r=tx.objectStore(table)[method](...args)
     tx.oncomplete=()=>resolve(r.result)

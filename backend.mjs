@@ -152,13 +152,16 @@ function update(room, request, now) {
   const { side, op, device, requestId, action, startAt, id } = request
   if (op === 'join') return join(room, request, now)
   requireThat(room.members[side]?.device === device, 403, '这台设备未获授权，请重新加入')
-  if (op === 'approve') {
-    requireThat(side === 0, 403, '仅房主可以批准申请')
+  if (op === 'approve' || op === 'dismiss') {
+    requireThat(side === 0, 403, '仅房主可以处理申请')
     requireThat(typeof requestId === 'string' && requestId.length === 36, 400, '请选择一条申请')
-    if (room.members[1]?.requestId === requestId) return false
+    if (op === 'approve' && room.members[1]?.requestId === requestId) return false
+    // Retrying a lost response must never cancel a newer applicant or evict a member.
+    if (op === 'dismiss' && room.lastDismissed === requestId) return false
     const pending = pendingAt(room, now)
-    requireThat(pending?.requestId === requestId, 409, '这份申请已过期，请刷新')
-    room.members[1] = { device: pending.device, name: pending.name, requestId }
+    requireThat(pending?.requestId === requestId, 409, '这份申请已处理或过期，请刷新')
+    if (op === 'dismiss') room.lastDismissed = requestId
+    else room.members[1] = { device: pending.device, name: pending.name, requestId }
     room.pending = null
     return true
   }
@@ -469,10 +472,11 @@ function httpApi(blob, env, execute, clock, dedicated) {
       const origin = req.headers.origin
       requireThat(dedicated || origin, 403, '请从游戏页面进入')
       if (origin !== undefined) {
-        const hosts = ['refrain97.github.io', req.headers.host, env.VERCEL_URL, env.VERCEL_PROJECT_PRODUCTION_URL]
+        const hosts = ['refrain97.github.io', 'pair-party-r97.vercel.app', 'pair-party-r97-sync.vercel.app',
+          req.headers.host, env.VERCEL_URL, env.VERCEL_PROJECT_PRODUCTION_URL]
         requireThat(hosts.some(host => host && origin === 'https://' + host), 403, '请从游戏页面进入')
         res.setHeader('Access-Control-Allow-Origin', origin)
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With')
         res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
         res.setHeader('Access-Control-Max-Age', '600')
       }
@@ -492,7 +496,7 @@ function httpApi(blob, env, execute, clock, dedicated) {
         quickLimits(body.action?.review)
       }
       requireThat((body.side === 0 || body.side === 1) && isKey(body.device), 400, '设备标识或座位无效')
-      requireThat(['join','sync','approve','action','restart','archive','album'].includes(body.op), 400, '无法识别的操作')
+      requireThat(['join','sync','approve','dismiss','action','restart','archive','album'].includes(body.op), 400, '无法识别的操作')
       limit?.(req, body.op)
       const host = !!dedicated && body.side === 0 && matches(body.hostKey, dedicated.hostKey)
       requireThat(!body.hostKey || host, 403, '请核对房主密钥')

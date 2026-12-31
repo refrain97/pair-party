@@ -167,8 +167,12 @@ const blank = () => [false,false];
 const pair = n => [n,n];
 const integer = (n, high) => Number.isInteger(n) && n >= 0 && n <= high;
 
+// Game and review snapshots are plain JSON, including on older scan browsers.
+export const copyState=value=>typeof globalThis.structuredClone==='function'
+  ? globalThis.structuredClone(value) : JSON.parse(JSON.stringify(value));
+
 export function catalog() {
-  return structuredClone({
+  return copyState({
     words:WORDS.map(({word,hint}) => ({word,hint,aliases:aliases(word)})),
     things:THINGS, cases:CASES, blindTopics:BLIND_TOPICS
   });
@@ -479,7 +483,7 @@ function begin(g, now) {
       const selected=g.stories?.shift()??choices?.[Math.floor(Math.random()*choices.length)];
       const item=CASES[selected?.index ?? Math.floor(Math.random()*CASES.length)];
       const questions=selected ? selected.questions.map(i=>item.questions[i]) : item.questions;
-      Object.assign(c,{story:item.story,questions:structuredClone(questions),answers:[null,null]});
+      Object.assign(c,{story:item.story,questions:copyState(questions),answers:[null,null]});
       if(rounds)c.title=item.title;
       if(!g.stories?.length)delete g.stories;
       delete g.review;
@@ -666,13 +670,13 @@ export function view(game, side, now=Date.now()) {
   if(game.version===3||game.rules) {
     out.version=3;
     out.configured=!!game.rules;
-    out.rules=structuredClone(game.rules??null);
+    out.rules=copyState(game.rules??null);
     if(game.photos?.length) {out.photos=[...game.photos];out.photoVersion=game.photoVersion;}
   }
   if (phase==='lobby') {
     out.ready=game.submissions?.map(Boolean) || blank();
-    out.ownLots=structuredClone(game.submissions?.[side] || null);
-    if(side===0) out.review=structuredClone(game.review || null);
+    out.ownLots=copyState(game.submissions?.[side] || null);
+    if(side===0) out.review=copyState(game.review || null);
     return out;
   }
   if (phase === 'end') out.endedAt = game.endedAt;

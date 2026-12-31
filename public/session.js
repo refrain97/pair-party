@@ -1,10 +1,29 @@
-import {act,newGame,view} from '../engine.mjs?v=4'
+import {copyState,act,newGame,view} from '../engine.mjs?v=4.1'
 import {connect,secret} from './wire.js?v=4'
 import {relay} from './relay.js?v=4'
-import {saveRoom,saveReel} from './db.js?v=4'
+import {saveRoom,saveReel} from './db.js?v=4.1'
 import {archiveOnly} from './backup.js?v=4'
 
 export const API='https://pair-party-r97.vercel.app/api/room'
+// Both origins are production domains of the same project and use the same store.
+// Never use an invitation parameter, a redirect or an arbitrary mirror for credentials.
+const endpoints=[API,'https://pair-party-r97-sync.vercel.app/api/room']
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+async function postJSON(url,body,ms){
+  const controller=typeof AbortController==='function'?new AbortController():null
+  let timer
+  try{
+    const timeout=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{controller?.abort();reject(Error('timeout'))},ms)
+    })
+    const request=async()=>{
+      const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body,
+        cache:'no-store',credentials:'omit',redirect:'error',signal:controller?.signal})
+      return {res,reply:await res.json()}
+    }
+    return await Promise.race([request(),timeout])
+  }finally{clearTimeout(timer)}
+}
 const validName=n=>typeof n==='string'&&n.trim()&&n.length<=24
 export const nameOf=n=>n.normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu,'').trim().slice(0,16)
 const sameStep=(a,g)=>a.startAt===g.startAt&&a.stage===g.stage&&a.phase===g.phase&&a.round===g.round
@@ -14,20 +33,47 @@ export class Session {
     this.offset=0;this.stopped=false;this.wait=new Map();this.tag='';this.wantsSync=false
     this.quick=room.mode==='quick'
     this.cloud=room.mode==='cloud'||this.quick
+    this.route=globalThis.location?.origin===new URL(endpoints[1]).origin?1:0
     this.misses=0
     this.playable=false
     this.mode='p2p'
   }
   get g(){return this.r.game}
   now(){return Date.now()+this.offset}
-  game(){return this.r.side||this.cloud?this.g:structuredClone(view(this.g,0))}
+  game(){return this.r.side||this.cloud?this.g:copyState(view(this.g,0))}
+  async request(data){
+    // Join/approval use the same device/request. Writes reuse their operation id.
+    // This makes a lost reply safe to replay, including after the write committed.
+    const body=JSON.stringify(data)
+    const first=this.route
+    for(let attempt=0;attempt<2;attempt++){
+      if(this.stopped)throw Error('stopped')
+      const route=attempt?1-first:first
+      const url=this.quick?endpoints[route].replace('/room','/quick'):endpoints[route]
+      let result
+      try{
+        const timeout=data.op==='archive'?20000:attempt||body.length>30000||data.op==='album'?14000:6500
+        result=await postJSON(url,body,timeout)
+      }catch(e){
+        if(attempt||this.stopped)throw e
+        await pause(320);continue
+      }
+      const {res}=result
+      if(!attempt&&(res.status===408||res.status>=500||res.status===429&&!/已满|上限/.test(result.reply?.error))){
+        await pause(res.status===429?4200:550)
+        continue
+      }
+      if(res.ok)this.route=route
+      return result
+    }
+  }
   async album(){
     if(this.quick||!this.cloud||this.r.side||!this.tag)return []
     if(this.albumData)return this.albumData
     const {code,side,device}=this.r
-    const rsp=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,side,device,op:'album'}),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(14000)})
-    if(!rsp.ok)throw Error('请用房主票重新进入后再加载相册')
-    const {photos}=await rsp.json()
+    const {res,reply}=await this.request({code,side,device,op:'album'})
+    if(!res.ok)throw Error(reply.error||'请用房主票重新进入后再加载相册')
+    const {photos}=reply
     if(!photos?.length)throw Error('本次没有读取到专属相册，请重试')
     this.albumData=photos
     return photos
@@ -67,7 +113,7 @@ export class Session {
   persist(){
     if(this.stopped)return
     const r=this.r,g=this.g
-    saveRoom(structuredClone(r)).catch(()=>this.ui.toast('无法保存进度，请检查浏览器存储空间'))
+    saveRoom(copyState(r)).catch(()=>this.ui.toast('无法保存进度，请检查浏览器存储空间'))
     const tag=g.startAt+':'+g.history.length+':'+(g.phase==='end')
     if(g.history.length&&this.last!==tag){
       this.last=tag
@@ -127,7 +173,10 @@ export class Session {
       this.wait.get(m.id)?.(!m.error)
     }
   }
-  changed(){this.persist();this.ui.render()}
+  changed(){
+    try{this.persist()}catch{this.ui.toast('请保持页面打开，本机暂时无法存档')}
+    this.ui.render()
+  }
   async approve(){
     if(!this.pending)return
     if(this.cloud)return this.api('approve',{requestId:this.pending.requestId})
@@ -174,20 +223,20 @@ export class Session {
       if(!force&&op==='sync')b.etag=this.tag
       try{
         const now=Date.now()
-        const url=this.quick?API.replace('/room','/quick'):API
-        const post=()=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(14000)})
-        let res
-        try{res=await post()}catch(e){if(!b.id||this.stopped)throw e}
-        if(!res||b.id&&[429,502,503,504].includes(res.status)){
-          await new Promise(resolve=>setTimeout(resolve,res?.status===429?4200:650))
+        let result
+        try{result=await this.request(b)}
+        catch{
           if(this.stopped)return false
-          res=await post()
+          this.error=navigator.onLine===false?'设备已离线。联网后会自动恢复。':'两条同步线路都没有收到回复，正在重试。可换手机流量，或用系统浏览器打开原邀请。'
+          this.status='offline';this.ui.render()
+          if(op!=='sync')this.ui.toast('未收到云房间回复，正在重连')
+          return false
         }
-        const reply=await res.json()
+        const {res,reply}=result
         if(this.stopped)return false
         if(!res.ok){
           const early=this.quick&&op==='join'&&r.side&&res.status===404&&++this.misses<4
-          const transient=early||res.status>=500||res.status===429&&!/已满|上限/.test(reply.error)
+          const transient=early||res.status===408||res.status>=500||res.status===429&&!/已满|上限/.test(reply.error)
           if(transient||res.status===403||res.status===404||op==='join'){
             this.status=transient?'offline':'denied'
             if(!transient)this.playable=false
@@ -215,12 +264,13 @@ export class Session {
         this.changed();return true
       }catch{
         if(this.stopped)return false
-        this.error='连不上云房间，正在重试。请试试切换 Wi-Fi 和手机流量。'
-        this.status='offline';this.ui.render();if(op!=='sync')this.ui.toast('未能连上云房间，稍后再试');return false
+        this.ui.toast('页面没有正常更新，请刷新当前页恢复进度')
+        this.tag=''
+        return false
       }finally{
         clearTimeout(this.timer)
-        if(ticket===this.ticket&&!this.stopped&&this.status!=='denied'&&!document.hidden&&!(this.g.phase==='end'&&r.side===0)){
-          const delay=this.status==='offline'?6000:this.g.phase==='play'&&this.g.stage===0?650:this.g.phase==='lobby'?1400:1050
+        if(ticket===this.ticket&&!this.stopped&&this.status!=='denied'&&!document.hidden){
+          const delay=this.status==='offline'?2500:this.g.phase==='end'?4200:this.g.phase==='play'&&this.g.stage===0?650:this.g.phase==='lobby'?1400:1050
           this.timer=setTimeout(()=>this.api(this.tag?'sync':'join'),delay)
         }
       }

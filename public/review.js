@@ -1,4 +1,4 @@
-import {catalog,checkPlan} from '../engine.mjs?v=4'
+import {copyState,catalog,checkPlan} from '../engine.mjs?v=4.1'
 import {icon} from './icons.js'
 import {art} from './art.js'
 import {memoryTile,validPhoto} from './tiles.js?v=4'
@@ -32,7 +32,7 @@ const parseWords=s=>s.split(/\r?\n/).filter(x=>x.trim()).map(line=>{
  const [word,...tail]=line.split(/[|｜]/);return {word:word.trim(),hint:tail.join(' ').trim()}
 })
 function forServer(state,photos){
- const out=structuredClone(state)
+ const out=copyState(state)
  const selected=personal.filter(i=>out.things.includes(i))
  out.things=out.things.filter(i=>!personal.includes(i))
  if(selected.length&&out.rules.rounds[2]){
@@ -101,7 +101,7 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
  const photos=exclusive&&album?.length&&album.length<=personal.length&&album.every(validPhoto)?album:[]
  const pics=personal.slice(0,photos.length)
  const prior=initial||readReview()
- const state=structuredClone((!exclusive&&transferValue())||prior||defaults())
+ const state=copyState((!exclusive&&transferValue())||prior||defaults())
  const r=state.rules,n=r.rounds
  if(exclusive&&!Array.isArray(state.blindTopics)){
   state.blindTopics=ids(bank.blindTopics)
@@ -344,7 +344,7 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
    const plan=forServer(state,photos)
    checkPlan(plan)
    busy=true;update();get('saveReview').textContent='保存中…'
-   const snap=structuredClone(state)
+   const snap=copyState(state)
    const success=await onConfirm(plan)
    if(success===false)throw Error('本局未能更新，请检查连接或双方准备状态。')
    let durable=true;saved=snap

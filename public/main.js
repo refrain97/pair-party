@@ -1,15 +1,15 @@
 import {rememberPhotos} from './tiles.js?v=4'
-import {newGame,catalog} from '../engine.mjs?v=4'
+import {copyState,newGame,catalog} from '../engine.mjs?v=4.1'
 import {secret,validCode,cleanCode,showCode} from './wire.js?v=4'
 import {QR} from './vendor.js'
-import {Session,nameOf,API} from './session.js?v=4'
+import {Session,nameOf} from './session.js?v=4.1'
 import {art,face,booth} from './art.js'
 import {icon} from './icons.js'
-import {query,roomBy,saveRoom,reels,saveReel} from './db.js?v=4'
+import {query,roomBy,saveRoom,reels,saveReel} from './db.js?v=4.1'
 import {renderPlay,destroyPlay} from './play.js?v=4'
 import {renderArchive,destroyArchive} from './archive.js?v=4'
 import {saveBackup,listBackups,loadBackup,verifyBackup,archiveOnly} from './backup.js?v=4'
-import {reviewDialog,readReview} from './review.js?v=4'
+import {reviewDialog,readReview} from './review.js?v=4.1'
 import {renderLots,destroyLots} from './lots.js?v=4'
 import {direct} from './direct.js?v=4'
 const $=id=>document.getElementById(id)
@@ -87,7 +87,7 @@ async function openReview(){
   if(initial?.rules&&s.g.photos?.length){
     const map=s.g.photos.map(p=>album.indexOf(p))
     const start=catalog().things.indexOf('pic01')
-    initial=structuredClone(initial)
+    initial=copyState(initial)
     initial.things=initial.things.map(i=>i<start?i:map[i-start]>=0?start+map[i-start]:-1).filter(i=>i!==-1)
   }
   reviewDialog($('revPanel'),{close,toast,album,live,initial:initial?.rules?initial:null,
@@ -184,6 +184,19 @@ async function home(code='',nick='',joining=!!code){
     const side=owner||!joining?0:1
     const room={code:id,device:secret(32),mode:id.startsWith('PCX')?'cloud':/^P[T2]/.test(id)?'quick':'dual',side,names:side?['',name]:[name,''],ids:[],game:newGame()}
     if(owner)room.hostKey=hostKey
+    // Keep the same pending device if a QR scanner reloads after a lost response.
+    if(!r&&(room.mode==='cloud'||room.mode==='quick')){
+      btn.disabled=true
+      try{await query('rooms','add',room,room.code)}catch{
+        const existing=await roomBy(id).catch(()=>null)
+        if(existing&&btn.isConnected){
+          if(existing.side!==side){btn.disabled=false;return toast('这台设备已占用另一席位，请使用另一台设备')}
+          if(owner)existing.hostKey=hostKey
+          return enter(existing)
+        }
+      }
+      if(!btn.isConnected)return
+    }
     enter(room)
   }
 }
@@ -266,8 +279,19 @@ function render(){
   const room=$('room')
   const req=$('request')
   if(s.pending&&!r.side&&s.status!=='denied'){
-    if(!req.querySelector('#approve')&&g.phase==='lobby'&&!dlg.open)window.scrollTo(0,0)
-    req.innerHTML=`<div class="wide"><b>${esc(s.pending.name)} 申请入场</b><br><small>${r.names[1]?'确认换机将替换原搭档的访问权，请核对本人。':'确认是你的搭档，再把第二张票交给对方。'}</small></div>${chip('approve',r.names[1]?'确认换机':'确认入场','check','primary small')}`
+    if(!req.querySelector('#approve')){
+      if(dlg.open&&dlg.querySelector('#retry'))close()
+      if(!dlg.open)window.scrollTo(0,0)
+    }
+    req.innerHTML=`<div class="wide"><b>${esc(s.pending.name)} 申请入场</b><br><small>${r.names[1]?'确认换机将替换原搭档的访问权，请核对本人。':'确认是你的搭档，再把第二张票交给对方。'}</small></div>${s.cloud?chip('decline','取消申请','x','ghost small'):''}${chip('approve',r.names[1]?'确认换机':'确认入场','check','primary small')}`
+    if(s.cloud)on('decline',async()=>{
+      const requestId=s.pending?.requestId
+      if(!requestId)return
+      $('decline').disabled=true
+      const ok=await s.api('dismiss',{requestId})
+      if(ok)toast('已取消这次申请，搭档可以重新扫码')
+      if($('decline'))$('decline').disabled=false
+    })
     on('approve',()=>{if($('approve'))$('approve').disabled=true;s.approve().finally(()=>{if($('approve'))$('approve').disabled=false})})
   }else if((!s.playable||s.status==='offline')&&(g.phase!=='lobby'||s.playable)){
     req.innerHTML=`<div class="wide">${esc(s.error||'正在等搭档重新连接 · 进度已保留')}</div>${chip('fix','连接设置','settings','small')}`;on('fix',settings)
@@ -275,7 +299,7 @@ function render(){
   if(g.phase==='lobby'){
     destroyPlay()
     const ok=s.playable&&s.status==='online'
-    if(ok||($('openLots')&&s.playable)){
+    if(ok||(s.playable&&($('openLots')||room.querySelector('.plan-wait')))){
       if(!g.rules&&!g.ready.some(Boolean)){
         destroyLots()
         if(!room.querySelector('.plan-wait')){planLobby(room,s,g);window.scrollTo(0,0)}
@@ -348,9 +372,9 @@ async function recover(){
   if(!s?.cloud||s.quick)return
   const {code,device,side}=s.r
   const call=async startAt=>{
-    const rsp=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'archive',code,device,side,startAt}),cache:'no-store',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(20000)})
-    if(!rsp.ok)throw Error('请确认已从这台设备入场，并检查网络')
-    return rsp.json()
+    const {res,reply}=await s.request({op:'archive',code,device,side,startAt})
+    if(!res.ok)throw Error(reply.error||'请确认已从这台设备入场，并检查网络')
+    return reply
   }
   modal('取回云端回忆','<p class="note" id="progress">正在查询已揭晓的场次…</p>')
   try{
@@ -404,12 +428,15 @@ async function boot(){
     else if(r?.expiresAt)toast('临时房已过期，已揭晓的记录仍在回忆册里')
   }
 }
-document.addEventListener('visibilitychange',()=>{
+function resumeConnection(){
   if(!document.hidden&&session){
     if(session.cloud&&(!session.tag||session.status==='denied'))session.api('join')
     else session.refresh()
   }
-})
+}
+document.addEventListener('visibilitychange',resumeConnection)
+window.addEventListener('online',resumeConnection)
+window.addEventListener('pageshow',e=>{if(e.persisted)resumeConnection()})
 function updatePlanLabel(){
   if($('reviewOpen'))$('reviewOpen').innerHTML=icon('book-open',17)+(readReview()?' 调整游戏和题库':' 选游戏和题库')
   if($('reviewQuestions')&&document.querySelector('.plan-wait'))$('reviewQuestions').innerHTML=icon('book-open',17)+' 查看并确认本局设置'
