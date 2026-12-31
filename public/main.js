@@ -2,10 +2,10 @@ import {rememberPhotos} from './tiles.js?v=4'
 import {copyState,newGame,catalog} from '../engine.mjs?v=4.1'
 import {secret,validCode,cleanCode,showCode} from './wire.js?v=4'
 import {QR} from './vendor.js'
-import {Session,nameOf} from './session.js?v=4.1'
+import {Session,nameOf} from './session.js?v=4.2'
 import {art,face,booth} from './art.js'
 import {icon} from './icons.js'
-import {query,roomBy,saveRoom,reels,saveReel} from './db.js?v=4.1'
+import {query,roomBy,saveRoom,reels,saveReel,retireOldSeats} from './db.js?v=4.2'
 import {renderPlay,destroyPlay} from './play.js?v=4'
 import {renderArchive,destroyArchive} from './archive.js?v=4'
 import {saveBackup,listBackups,loadBackup,verifyBackup,archiveOnly} from './backup.js?v=4'
@@ -30,6 +30,7 @@ const details=[
 const $app=$('app'),dlg=$('dialog')
 let session,screen='home',pendingClose=null,token='',dialogClean=null,lastToast,held=null
 const queryParams=new URLSearchParams(location.search)
+let replacementTicket=exclusive&&queryParams.get('pair')==='42'
 const guestEntry=queryParams.get('seat')==='guest'
 const wantsReview=queryParams.has('review')
 const fresh=queryParams.has('new')||guestEntry||wantsReview
@@ -97,7 +98,7 @@ async function openReview(){
 function planLobby(room,s,g){
   const host=!s.r.side
   room.innerHTML=`<section class="panel plan-wait stack">
-    <div class="plan-banner">${art(0,78)}<div><div class="en">✓ 两人已入场</div><h2>${host?'先选今晚的游戏':'等房主选好游戏'}</h2></div></div>
+    <div class="plan-banner">${art(0,78)}<div><div class="en">${exclusive&&host?'房主已入场':'✓ 两人已入场'}</div><h2>${host?'先选今晚的游戏':'等房主选好游戏'}</h2></div></div>
     <p class="note">${host?'可以跳过任意一关，调整每关数量，再从题库中挑题。确认后，两人各自准备拍品。':'已经配对成功。房主在选关卡、轮数和题目，确认后这里会自动切换。'}</p>
     ${host?chip('reviewQuestions',readReview()?'查看并确认本局设置':'选关卡、轮数和题目','book-open','primary full'):'<div class="pill on">已连接 · 请保持页面打开</div>'}
     <div class="shortlist">${schedule(true)}</div>
@@ -139,17 +140,24 @@ async function home(code='',nick='',joining=!!code){
   const list=(await query('rooms','getAll').catch(()=>[])).filter(r=>(r.mode==='cloud')===exclusive).filter(r=>!r.expiresAt||r.expiresAt>Date.now()).sort((a,b)=>b.game.startAt-a.game.startAt)
   if(exclusive)joining=true
   const owner=exclusive&&!!hostKey&&!!code&&code===incoming
+  const priorHost=exclusive&&!owner&&list.find(r=>r.side===0&&r.code===code)
   const saved=list.find(r=>r.code===code&&r.side===(owner?0:1))
   $app.innerHTML=`<section class="ticket panel"><div class="poster">
   <div class="en">✦ &nbsp; ${exclusive?'两人专属 · PRIVATE':'公开体验版 · PLAY'} &nbsp; ✦</div><h1>${exclusive?'只留给我们俩':'今晚只开两张票'}<i>！</i></h1>${booth()}</div>
   <form class="pass" id="enterForm">
-    <div><h2>${owner?'你的专属房主票':exclusive&&!code?'进入双人专属房':joining?'收到一张邀请票':'领一张双人票'}</h2>
-    <p class="sub">${owner?'登录后可选旅行实拍卡，搭档需经你确认。':exclusive&&!code?'房主首次请从房主票打开。搭档在下方输入房主发来的专属邀请码。':joining?(code?'已带入邀请码，填好昵称后申请入场。':'输入房主页面上的邀请码，和搭档碰头。'):'自由选游戏和轮数，赚金币拍下对方的约定。'}</p></div>
+    ${priorHost?`<div><h2>以搭档身份加入</h2>
+    <p class="sub">这台设备以前用过房主票。如果房主在另一台设备上，填好昵称就能申请搭档席位。</p></div>`:`<div><h2>${owner?'你的专属房主票':exclusive&&!code?'进入双人专属房':joining?'收到一张邀请票':'领一张双人票'}</h2>
+    <p class="sub">${owner?'进入后可在顶部复制搭档链接。房主票请留给自己。':exclusive&&!code?'房主首次请从房主票打开。搭档在下方输入房主发来的专属邀请码。':joining?(code?'已带入邀请码，填好昵称后申请入场。':'输入房主页面上的邀请码，和搭档碰头。'):'自由选游戏和轮数，赚金币拍下对方的约定。'}</p></div>`}
     ${exclusive||code?'':`<div class="switch" role="tablist"><button role="tab" type="button" aria-selected="${!joining}" id="createTab">创建房间</button><button role="tab" type="button" aria-selected="${joining}" id="joinTab">邀请码加入</button></div>`}
     <label class="field">你的昵称<input id="nickname" maxlength="12" required autocomplete="off" placeholder="比如，小橘子" value="${esc(nick||saved?.names[saved.side]||'')}"></label>
-    ${joining&&!owner?`<label class="field">邀请码<input id="code" autocomplete="off" placeholder="输入搭档给你的 20 位邀请码" maxlength="180" required value="${esc(validCode(code)?showCode(code):code)}"></label>`:''}
+    ${joining&&!owner&&!priorHost?`<label class="field">邀请码<input id="code" autocomplete="off" placeholder="输入搭档给你的 20 位邀请码" maxlength="180" required value="${esc(validCode(code)?showCode(code):code)}"></label>`:''}
     ${!joining?`<label class="netchoice"><input type="checkbox" id="peerMode"> <span>备用直连房 · 仅在云房连不上时勾选</span></label>`:''}
-    <button class="btn primary full" id="enter">${owner?'进入专属房间':joining?'申请入场':'创建双人房'}${icon('arrow-right')}</button>
+    ${priorHost?`<button class="btn primary full" id="applyGuest" type="submit">申请搭档席位 ${icon('arrow-right')}</button>
+      <p class="role-message" id="seatHint" role="status"></p>
+      <div class="role-choices"><b>你是房主？</b>
+        ${chip('returnHost','返回房间','ticket','small ghost')}
+        ${chip('shareGuest','复制搭档链接','link','small sun')}
+      </div>`:`<button class="btn primary full" id="enter">${owner?'进入专属房间':joining?'申请入场':'创建双人房'}${icon('arrow-right')}</button>`}
     ${!joining?'<small id="networkHint" class="note center">临时云房有效 24 小时 · 回忆册保存在本机</small>':''}
     ${list.length&&(!joining||exclusive&&!code)?`<button id="recent" class="mini" type="button">${icon('history',16)}继续上次的房间</button>`:''}
   </form></section>
@@ -163,6 +171,10 @@ async function home(code='',nick='',joining=!!code){
   on('createTab',()=>home('',$('nickname').value,false))
   on('joinTab',()=>home('',$('nickname').value,true))
   on('recent',()=>openRooms(list))
+  if(priorHost){
+    on('shareGuest',()=>copy(invitation(priorHost)))
+    on('returnHost',()=>enter(priorHost))
+  }
   $('enterForm').onsubmit=async e=>{
     e.preventDefault()
     const name=nameOf($('nickname').value)
@@ -172,15 +184,37 @@ async function home(code='',nick='',joining=!!code){
     const id=joining?cleanCode(raw):($('peerMode').checked?'PD':'PT')+secret(18)
     if(exclusive!==id.startsWith('PCX'))return toast(exclusive?'请使用专属房的邀请码':'请使用公开体验版的临时邀请码')
     if(!validCode(id))return toast('请核对邀请码，应为 20 位字母和数字')
-    const btn=$('enter')
+    const btn=$('enter')||$('applyGuest')
     if(btn.disabled)return
     btn.disabled=true
     const r=await roomBy(id).catch(()=>null)
     btn.disabled=false
     if(!btn.isConnected)return
     if(r?.expiresAt&&r.expiresAt<=Date.now())return toast('这间临时房已过期，请房主重新建房')
-    if(r&&joining&&!owner&&!r.side)return toast('这里是房主的浏览器。请用另一台设备打开搭档邀请。')
-    if(r&&(!owner||r.side===0)){if(owner)r.hostKey=hostKey;return enter(r)}
+    if(r&&joining&&!owner&&!r.side){
+      if(!exclusive)return toast('这里是房主的浏览器。请用另一台设备打开搭档邀请。')
+      if(!priorHost)return home(id,name,true)
+      // A stored host record may be stale after the owner moved devices.
+      // Check the binding without sending a key or reclaiming the host seat.
+      btn.disabled=true
+      const hint=$('seatHint')
+      hint.textContent='正在核对当前席位…'
+      try{
+        const {res,reply}=await new Session(r,{}).request({op:'sync',side:0,code:id,device:r.device})
+        if(!btn.isConnected)return
+        if(res.ok){
+          hint.textContent='这台设备仍是房主。请让另一台设备先用房主票进入，再点「申请搭档席位」。'
+          return
+        }
+        if(res.status!==403){hint.textContent=reply.error||'暂时无法核对席位，请稍后重试。';return}
+        // Reuse the device id so the server can enforce the two-seat rule
+        // even if the binding changed since the check. Never copy host data.
+        return enter({code:id,mode:'cloud',device:r.device,side:1,names:['',name],ids:[],game:newGame()})
+      }catch{hint.textContent='暂时无法核对席位，连接恢复后请再试。'}
+      finally{btn.disabled=false}
+      return
+    }
+    if(r&&(!owner||r.side===0)){if(owner)r.hostKey=hostKey;return enter(r,owner)}
     const side=owner||!joining?0:1
     const room={code:id,device:secret(32),mode:id.startsWith('PCX')?'cloud':/^P[T2]/.test(id)?'quick':'dual',side,names:side?['',name]:[name,''],ids:[],game:newGame()}
     if(owner)room.hostKey=hostKey
@@ -192,12 +226,12 @@ async function home(code='',nick='',joining=!!code){
         if(existing&&btn.isConnected){
           if(existing.side!==side){btn.disabled=false;return toast('这台设备已占用另一席位，请使用另一台设备')}
           if(owner)existing.hostKey=hostKey
-          return enter(existing)
+          return enter(existing,owner)
         }
       }
       if(!btn.isConnected)return
     }
-    enter(room)
+    enter(room,owner)
   }
 }
 function openRooms(list){
@@ -205,6 +239,34 @@ function openRooms(list){
   list.forEach((r,i)=>on('room'+i,()=>{close();enter(r)}))
 }
 const invitation=r=>location.origin+location.pathname+'?seat=guest#join='+r.code
+// The room may already have a partner from a previous game. Keep the
+// invitation accessible even when the waiting room is no longer shown.
+function renderHostInvite(s){
+  const current=$('hostInvite')
+  if(!exclusive||s.r.side!==0||!s.tag||s.status==='denied'){
+    current?.remove()
+    if(dlg.open&&$('hostQrCanvas'))close()
+    return
+  }
+  if(current)return
+  $app.insertAdjacentHTML('afterbegin',`<aside id="hostInvite" aria-label="搭档邀请">
+    <button type="button" id="hostInviteCode" title="点击复制邀请码"><b>邀请码</b><strong>${esc(showCode(s.r.code))}</strong>${icon('copy',16)}</button>
+    ${chip('hostInviteLink','复制搭档链接','link','small sun')}
+    ${chip('hostInviteQr','二维码','qr-code','small ghost')}
+  </aside>`)
+  on('hostInviteCode',()=>copy(showCode(s.r.code)))
+  on('hostInviteLink',()=>copy(invitation(s.r)))
+  on('hostInviteQr',()=>{
+    modal('搭档入场票',`<canvas class="qr" id="hostQrCanvas" aria-label="搭档入场二维码"></canvas>
+     <p class="note center">让搭档扫码或打开邀请链接，再由你确认入场。请保管好自己的房主票。</p>
+     ${chip('shareQrLink','复制搭档链接','link','sun full')}`)
+    on('shareQrLink',()=>copy(invitation(s.r)))
+    drawInvite($('hostQrCanvas'))
+  })
+}
+function drawInvite(canvas){
+  QR.toCanvas(canvas,invitation(session.r),{width:350,margin:2,color:{dark:'#24284a',light:'#fffefa'}}).catch(()=>toast('请复制搭档链接入场'))
+}
 function invitePanel(){
   return `<div class="stack center">
     <canvas class="qr" id="qr" aria-label="搭档入场二维码"></canvas>
@@ -215,7 +277,7 @@ function invitePanel(){
 }
 function bindInvite(){
   if(!$('qr'))return
-  QR.toCanvas($('qr'),invitation(session.r),{width:350,margin:2,color:{dark:'#24284a',light:'#fffefa'}}).catch(()=>{})
+  drawInvite($('qr'))
   on('invite',()=>copy(invitation(session.r)));on('copyCode',()=>copy(showCode(session.r.code)))
 }
 function leave(join=false,name=''){
@@ -242,7 +304,7 @@ function settings(){
     on('allow',()=>{close();s.startWire('relay')})
   })
 }
-function enter(r){
+function enter(r,fromHostTicket=false){
   if((r.mode==='cloud')!==exclusive)return toast('请从对应版本的入口进入')
   if(session)session.stop()
   if(r.mode==='dual'&&r.code.startsWith('P2')&&r.game.phase==='lobby'&&!r.names[1-r.side]&&!r.partner)r.mode='quick'
@@ -251,6 +313,7 @@ function enter(r){
   const s=session=new Session(r,{render,toast,linked:()=>{if($('direct'))close()},archived:async item=>{
     if(token)try{await saveBackup(token,item);toast('已备份至 GitHub 私库')}catch(e){toast(e.message)}
   }})
+  s.fromHostTicket=!!fromHostTicket
   screen='game';$app.innerHTML='<div id="request" class="request panel line"></div><div id="room"></div>'
   render();s.start().catch(()=>toast('配对失败，请点右上角重新连接'));window.scrollTo(0,0)
 }
@@ -264,6 +327,26 @@ let framesVersion=''
 function render(){
   if(screen!=='game'||!session)return
   const s=session,r=s.r,g=s.game()
+  if(replacementTicket&&s.tag&&s.status!=='denied'&&incoming===r.code){
+    replacementTicket=false
+    retireOldSeats(r.code).catch(()=>toast('新房已连接，旧席位仍留在本机'))
+  }
+  renderHostInvite(s)
+  if(exclusive&&r.side===0&&s.status==='denied'){
+    destroyPlay();destroyLots();mast()
+    $('request').replaceChildren()
+    $('room').innerHTML=`<section class="panel plan-wait stack center">
+      <h2>这台设备的房主席位已失效</h2>
+      <p class="note">房主在另一台设备上时，可以在这里申请搭档席位。要换回房主，请打开房主票。</p>
+      ${chip('switchToGuest','以搭档身份进入','ticket','primary')}
+      ${chip('exitLobby','返回首页','arrow-left','ghost')}</section>`
+    on('switchToGuest',()=>{
+      close();s.stop();session=null;hostKey='';token=''
+      home(r.code,'',true)
+    })
+    on('exitLobby',()=>leave())
+    return
+  }
   if(exclusive&&g.phase!=='lobby'&&!s.playable){
     destroyPlay();destroyLots();mast()
     $('request').innerHTML=''
@@ -280,7 +363,7 @@ function render(){
   const req=$('request')
   if(s.pending&&!r.side&&s.status!=='denied'){
     if(!req.querySelector('#approve')){
-      if(dlg.open&&dlg.querySelector('#retry'))close()
+      if(dlg.open&&dlg.querySelector('#retry,#hostQrCanvas'))close()
       if(!dlg.open)window.scrollTo(0,0)
     }
     req.innerHTML=`<div class="wide"><b>${esc(s.pending.name)} 申请入场</b><br><small>${r.names[1]?'确认换机将替换原搭档的访问权，请核对本人。':'确认是你的搭档，再把第二张票交给对方。'}</small></div>${s.cloud?chip('decline','取消申请','x','ghost small'):''}${chip('approve',r.names[1]?'确认换机':'确认入场','check','primary small')}`

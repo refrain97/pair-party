@@ -47,3 +47,21 @@ export const roomBy=code=>query('rooms','get',code)
 export const saveRoom=room=>query('rooms','put',room,room.code)
 export const saveReel=({game,names})=>query('reels','put',{game,names,id:game.startAt,startedAt:game.startAt,endedAt:game.endedAt||null},game.startAt)
 export const reels=async()=> (await query('reels','getAll')).reverse()
+
+// This site has a single dedicated room. Only a verified replacement ticket
+// may retire its old device bindings. Public rooms and journals are separate.
+export async function retireOldSeats(current){
+  if(!exclusive)return
+  const tx=(await db).transaction('personal','readwrite')
+  return new Promise((resolve,reject)=>{
+    const cursor=tx.objectStore('personal').openCursor()
+    cursor.onsuccess=()=>{
+      const c=cursor.result
+      if(!c)return
+      if(c.key!==current&&c.value?.mode==='cloud')c.delete()
+      c.continue()
+    }
+    tx.oncomplete=()=>resolve()
+    tx.onabort=tx.onerror=()=>reject(tx.error||Error('未能移除旧席位'))
+  })
+}

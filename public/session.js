@@ -1,7 +1,7 @@
 import {copyState,act,newGame,view} from '../engine.mjs?v=4.1'
 import {connect,secret} from './wire.js?v=4'
 import {relay} from './relay.js?v=4'
-import {saveRoom,saveReel} from './db.js?v=4.1'
+import {saveRoom,saveReel} from './db.js?v=4.2'
 import {archiveOnly} from './backup.js?v=4'
 
 export const API='https://pair-party-r97.vercel.app/api/room'
@@ -215,7 +215,7 @@ export class Session {
     const run=async()=>{
       if(this.stopped)return false
       const r=this.r,b={code:r.code,side:r.side,device:r.device,op,...params}
-      if(op==='join'){b.name=r.names[r.side];if(!r.side&&!this.quick)b.hostKey=r.hostKey}
+      if(op==='join'){b.name=r.names[r.side];if(!r.side&&!this.quick&&this.fromHostTicket)b.hostKey=r.hostKey}
       if(this.tag&&op!=='join'){
         b.since={startAt:this.g.startAt,count:this.g.history.length}
         if(this.g.photos?.length)b.since.photos=this.g.photoVersion
@@ -246,6 +246,7 @@ export class Session {
           if(!early&&op!=='sync')this.ui.toast(reply.error||'连接出错，请重试')
           return false
         }
+        if(op==='join')this.fromHostTicket=false
         this.error=null;this.misses=0
         if(this.quick&&reply.expiresAt)r.expiresAt=reply.expiresAt
         this.offset=reply.serverTime-(now+Date.now())/2
