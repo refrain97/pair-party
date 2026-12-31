@@ -9,7 +9,7 @@ import {query,roomBy,saveRoom,reels,saveReel} from './db.js?v=3'
 import {renderPlay,destroyPlay} from './play.js?v=3'
 import {renderArchive,destroyArchive} from './archive.js?v=3'
 import {saveBackup,listBackups,loadBackup,verifyBackup,archiveOnly} from './backup.js?v=3'
-import {reviewDialog,readReview} from './review.js?v=3'
+import {reviewDialog,readReview} from './review.js?v=3.1'
 import {renderLots,destroyLots} from './lots.js?v=3'
 import {direct} from './direct.js?v=3'
 const $=id=>document.getElementById(id)

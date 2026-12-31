@@ -56,10 +56,36 @@ function transferValue(){
 function pick(label,attr,options,value,unit=''){
  return `<label class="plan-select">${label}<select ${attr}>${options.map(n=>`<option value="${n}" ${value===n?'selected':''}>${n+' '+unit}</option>`).join('')}</select></label>`
 }
+// Use the same synonym groups as the engine when counting selected answers.
+const norm=s=>s.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu,'')
+const families=new Map()
+for(const w of bank.words){
+ const forms=[w.word,...w.aliases].map(norm)
+ const family=forms.map(v=>families.get(v)).find(Boolean)||forms[0]
+ for(const v of forms)families.set(v,family)
+}
+const familyOf=w=>families.get(norm(w))||norm(w)
+function uniqueWords(s){
+ const seen=new Map(),keep=[]
+ let conflict=''
+ function add(w,i){
+  const f=familyOf(w)
+  if(seen.has(f)){conflict ||= '「'+seen.get(f)+'」和「'+w+'」算同一题。';return}
+  seen.set(f,w)
+  if(i!=null)keep.push(i)
+ }
+ for(const extra of s.customWords)add(extra.word)
+ for(const i of s.words)add(bank.words[i].word,i)
+ return {conflict,keep,seen}
+}
 function customCheck(s){
  const r=s.rules,n=r.rounds
  if(!n.slice(0,5).some(Boolean))return '至少选一个能赚金币的游戏。'
  if(n[0]&&s.words.length+s.customWords.length<n[0])return '画题少了 '+(n[0]-s.words.length-s.customWords.length)+' 个，请补选或减少题数。'
+ if(n[0]){
+  const {conflict,seen}=uniqueWords(s)
+  if(seen.size<n[0])return conflict+'再选 '+(n[0]-seen.size)+' 题，或点「抽足 '+n[0]+' 题」。'
+ }
  if(n[2]&&s.things.length<2*r.memorySize)return '记忆橱窗还需选 '+(2*r.memorySize-s.things.length)+' 张，含等量干扰项。'
  if(!r.speeds.length)return '请至少开放一档投篮速度。'
  if(n[4]&&s.cases.length<n[4])return '还差 '+(n[4]-s.cases.length)+' 个案件，请补选或减少案件数。'
@@ -230,15 +256,17 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
    case 'pickWords':{
      selectedOnly=true
      n[0]||=10
-     const used=new Set(state.customWords.map(x=>x.word))
-     const keep=amount()<n[0]?state.words:[]
-     for(const i of keep)for(const k of [bank.words[i].word,...bank.words[i].aliases])used.add(k)
-     state.words=keep.concat(draw(ids(bank.words).filter(i=>{
-       const w=bank.words[i],keys=[w.word,...w.aliases]
-       if(keys.some(t=>used.has(t)))return false
-       for(const k of keys)used.add(k)
+     const chosen=uniqueWords(state)
+     const keep=chosen.seen.size<=n[0]?chosen.keep:[]
+     const used=keep.length?chosen.seen:new Map(state.customWords.map(x=>[familyOf(x.word),x.word]))
+     const missing=Math.max(0,n[0]-used.size)
+     const pool=ids(bank.words).filter(i=>{
+       const k=familyOf(bank.words[i].word)
+       if(used.has(k))return false
+       used.set(k,true)
        return true
-     }),Math.max(0,n[0]-custom()-keep.length)))
+     })
+     state.words=keep.concat(draw(pool,missing))
      term='';break
    }
    case 'clearThings':state.things=[];break
