@@ -155,15 +155,18 @@ function notes({names,game}) {
           rows.push('　'+time(s.at)+'　'+namesLine[s.i]+' 第 '+(s.n+1)+' 球　'+s.angle.toFixed(1)+'°　'+(s.hit?'命中':'未进'));
         break;
       case 4:
-        rows.push(line(r.story),'一致的口供　'+r.matches+'/6');
+        rows.push(line(r.story),'一致的口供　'+r.matches+'/'+r.questions.length);
         r.questions.forEach((q,i)=>{
           const answers=r.answers.map(a=>line(q.options[a[i]]));
           rows.push('　'+(answers[0]===answers[1]?'一致':'分歧')+'　'+line(q.text),'　'+players(answers));
         });
         break;
       case 5:
-        rows.push(line(r.lot.name)+'　'+line(r.lot.desc),'密封出价　'+players(r.bids),
-          r.winner==null?(r.bids[0]?'同价流拍':'双方跳过'):namesLine[r.winner]+' 用 '+r.bids[r.winner]+' 枚金币拍下');
+        rows.push(line(r.lot.name)+(r.lot.desc?'　'+line(r.lot.desc):''));
+        if(r.lot.author!=null) rows.push('拍品由'+namesLine[r.lot.author]+'提出');
+        rows.push('密封出价　'+players(r.bids),
+          r.winner==null?(r.bids[0]?'同价流拍':'双方跳过'):namesLine[r.winner]+' 用 '+r.bids[r.winner]+' 枚金币拍下'+
+            (r.lot.author==null?'':'，由'+namesLine[1-r.winner]+'兑现'));
         break;
     }
     rows.push('本轮金币　'+players(r.delta.map(n=>n>0?'+'+n:n)));

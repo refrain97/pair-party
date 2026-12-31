@@ -1,5 +1,6 @@
-import { paintStroke, hoopSvg } from './play.js'
+import { paintStroke, hoopSvg } from './play.js?v=2'
 import { zipSync, strToU8 } from './fflate.js'
+import { archiveOnly } from './backup.js?v=2'
 
 const TITLES = ['你画我猜', '盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会']
 const PAIR = [0, 1]
@@ -25,7 +26,8 @@ const pair = (values, names, format = String) =>
   PAIR.map(i => names[i] + ' ' + format(values[i])).join('　·　')
 const payment = (row, names) => row.winner == null
   ? (row.bids[0] === 0 ? '无人出价' : '同价流拍')
-  : names[row.winner] + ' 以 ' + row.bids[row.winner] + ' 金币拍下'
+  : names[row.winner] + ' 以 ' + row.bids[row.winner] + ' 金币拍下' +
+    (row.lot.author == null ? '' : '，由' + names[1 - row.winner] + '兑现')
 const fileDate = at => date(at).replaceAll('.', '') + '-' + time(at).replace(':', '')
 const ink = '#24284a'
 const bg = '#fffefa'
@@ -33,7 +35,8 @@ const bg = '#fffefa'
 /** Exports deliberately take only revealed rounds, never the player session or live state. */
 function memory(run, fallbackNames) {
   const names = PAIR.map(i => run.names?.[i] || fallbackNames?.[i] || '玩家 ' + (i + 1))
-  const history = run.game.history.filter(row => TITLES[row.stage] && row.endedAt)
+  const safe = run.game.history.length ? archiveOnly({ game: run.game, names }).game : null
+  const history = safe?.history || []
   const start = run.startedAt || run.game.startAt || history[0]?.startedAt || run.endedAt || Date.now()
   const ended = run.endedAt || run.game.endedAt || (run.game.phase === 'end' && history.at(-1)?.endedAt) || null
   const coins = history.at(-1)?.coins || [0, 0]
@@ -48,7 +51,7 @@ function memory(run, fallbackNames) {
       })
     }
   }
-  return { names, history, pictures, start, ended, coins }
+  return { names, history, pictures, start, ended, coins, lotCount: safe?.lotCount ?? 6 }
 }
 
 function textNotes({ names, history, start, ended, coins, pictures }) {
@@ -82,7 +85,9 @@ function textNotes({ names, history, start, ended, coins, pictures }) {
         PAIR.forEach(i => lines.push('　' + names[i] + '　' + q.options[row.answers[i][j]]))
       })
     } else {
-      lines.push(row.lot.name + '　' + row.lot.desc, '出价　' + pair(row.bids, names), payment(row, names))
+      lines.push(row.lot.name + (row.lot.desc ? '　' + row.lot.desc : ''))
+      if (row.lot.author != null) lines.push('拍品由' + names[row.lot.author] + '提出')
+      lines.push('出价　' + pair(row.bids, names), payment(row, names))
     }
     pictures.filter(p => p.row === row && p.strokes.length).forEach(p => lines.push('画作　' + names[p.side] + ' → ' + p.file))
     lines.push('', '金币变化　' + pair(delta, names, sign), '结算余额　' + pair(row.coins, names))
@@ -197,7 +202,9 @@ function contactSheet({ names, pictures, history, start, ended, coins }) {
     const drawings = pictures.filter(p => p.side === i).length
     const answers = history.find(r => r.stage === 0 && r.drawer !== i)
     const stats = '画了 ' + drawings + ' 幅画' + (answers ? '，猜词 ' + answers.guesses.length + ' 次' : '')
-    line(names[i] + '  ·  ' + (labels.length ? '拍下了 ' + labels.join('、') : stats),
+    const full = labels.join('、')
+    const won = [...full].length <= 24 ? '拍下了 ' + full : '共拍下 ' + labels.length + ' 件，含「' + labels[0] + '」'
+    line(names[i] + '  ·  ' + (labels.length ? won : stats),
       56, y + 76 + i * 28, 16, 610, ink, 600)
   })
   line(ended ? '一起玩了 ' + duration(ended - start) : '未完待续', 36, 870, 16, 480)
@@ -210,6 +217,7 @@ async function makeBundle(record, isCurrent) {
   const pictures = record.pictures.filter(p => p.strokes.length)
   const data = {
     format: 'pair-party/1', players: names, startedAt: start, endedAt: ended, coins,
+    ...(record.lotCount === 10 ? { lotCount: 10 } : {}),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     stageNames: TITLES,
     drawings: pictures.map(p => ({
@@ -313,11 +321,12 @@ export function renderArchive(root, ctx) {
   function auction(rows) {
     return `<div class="mem-lots">${rows.map(row => `<article>
       <div class="mem-bids">
-        <small>LOT ${pad(row.round + 1)}</small>
+        <small>LOT ${pad(row.round + 1)} / ${pad(record.lotCount)}</small>
         ${PAIR.map(i => player(i, '<b>' + row.bids[i] + '</b>')).join('')}
       </div>
       <strong>${esc(row.lot.name)}</strong>
-      <p>${esc(row.lot.desc)}</p>
+      ${row.lot.author == null ? '' : `<small>由${esc(names[row.lot.author])}提出</small>`}
+      ${row.lot.desc ? `<p>${esc(row.lot.desc)}</p>` : ''}
       <div class="mem-sold ${row.winner == null ? 'unsold' : ''}">${esc(payment(row, names))}</div>
       </article>`).join('')}</div>`
   }
@@ -491,7 +500,8 @@ export function renderArchive(root, ctx) {
       const { start, ended, coins, history } = record
       const { stage, round } = history.at(-1)
       return ctx.backup({ names, game: {
-        startAt: start, endedAt: ended, coins, history, stage, round, phase: ended ? 'end' : 'result'
+        startAt: start, endedAt: ended, coins, history, stage, round, phase: ended ? 'end' : 'result',
+        ...(record.lotCount === 10 ? { lotCount: 10 } : {})
       } })
     }
     if ('stage' in data) return showStage(Number(data.stage))

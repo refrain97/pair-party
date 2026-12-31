@@ -7,11 +7,19 @@ import {archiveOnly} from '../public/backup.js';
 // A mock transport, mock keys and an in-memory file sink. Never read a ticket,
 // execute gh, touch a live room or create export files during the tests.
 const sample={PAIR_CODE:'Z'.repeat(20),PAIR_HOST:'t'.repeat(32)};
-function gameAt(startAt,full) {
+function gameAt(startAt,full,legacy=false) {
   const game=newGame(startAt);
   let now=startAt;
   const move=(side,type,data={})=>act(game,side,{type,...data},now+=1000);
-  const ready=()=>{move(0,'ready');move(1,'ready');};
+  const ready=()=>{
+    if (game.phase!=='lobby') return [0,1].forEach(side=>move(side,'ready'));
+    const review={words:[0,1],things:Array.from({length:16},(_,i)=>i),cases:[{index:0,questions:[1,3,4]}]};
+    for (const side of [0,1]) {
+      const lots=Array.from({length:5},(_,i)=>({name:'测试拍品'+side+'号'+i,desc:i===1?'牵手散步':''}));
+      move(side,'ready',{lots,...(!legacy&&side===0?{review}:{})});
+    }
+    if(legacy) {delete game.lotCount;delete game.deck;}
+  };
   const draw=i=>move(i,'stroke',{stroke:{color:'#045aff',width:2,points:[[1,2],[3,4],[7,8]]}});
   for(const i of [0,1]) {
     ready();draw(i);
@@ -27,8 +35,8 @@ function gameAt(startAt,full) {
     ready();
     for(let i=0;i<2;i++) for(const angle of [5,132,360])move(i,'shoot',{angle});
     ready();
-    for(let i=0;i<2;i++)move(i,'alibi',{answers:[1,0,2,3,3,i]});
-    for(let i=0;i<6;i++) {ready();move(0,'bid',{amount:3});move(1,'bid',{amount:2});}
+    for(let i=0;i<2;i++)move(i,'alibi',{answers:legacy?[1,0,2,3,3,i]:[1,2,i]});
+    for(let i=0;i<(legacy?6:10);i++) {ready();move(0,'bid',{amount:3});move(1,'bid',{amount:2});}
     ready();
   }
   return archiveOnly({game,names:['梨梨','桃子']});
@@ -76,7 +84,10 @@ test('cloud export selects newest round, does not join or expose credentials, wr
   for(const secret of Object.values(sample))assert.ok(!JSON.stringify({writes,logs}).includes(secret));
   assert.deepEqual(JSON.parse(files['对局记录.json']),data[1]);
   const notes=files['取材手记.txt'];
-  for(const key of ['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会','已揭晓 12 轮','命中次数','一致的口供　5/6','梨梨 用 3 枚金币拍下']) assert.ok(notes.includes(key));
+  for(const key of ['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会','已揭晓 16 轮','命中次数',
+    '一致的口供　2/3','拍品由梨梨提出','拍品由桃子提出','牵手散步','梨梨 用 3 枚金币拍下，由桃子兑现']) assert.ok(notes.includes(key));
+  assert.equal((notes.match(/密封出价/g)||[]).length,10);
+  assert.doesNotMatch(notes,/undefined|null/);
   for(const key of ['你画我猜-1','你画我猜-2','盲画肖像-1','盲画肖像-2'])
     assert.match(files[key+'.svg'],/M 1 2 Q 3 4/);
 });
@@ -88,6 +99,19 @@ test('explicit key file exports all games in descending date order, including pa
   assert.deepEqual(writes.map(w=>w.startAt),data.map(d=>d.game.startAt).reverse());
   assert.deepEqual(Object.keys(writes[1].files).sort(),['取材手记.txt','对局记录.json','你画我猜-1.svg'].sort());
   assert.match(writes[1].files['取材手记.txt'],/进行中　已揭晓 1 轮/);
+  assert.doesNotMatch(JSON.stringify(writes[1].files),/测试拍品|牵手散步|deck|submissions|review/);
+});
+
+test('legacy six-lot exports retain the original game format and have no invented authors',async()=>{
+  const {data,deps,writes}=mock();
+  data[1]=gameAt(data[1].game.startAt,true,true);
+  await main(['--cloud','--latest'],deps);
+  const file=writes[0].files;
+  assert.deepEqual(JSON.parse(file['对局记录.json']),data[1]);
+  assert.doesNotMatch(file['对局记录.json'],/lotCount|author/);
+  assert.match(file['取材手记.txt'],/一致的口供　5\/6/);
+  assert.doesNotMatch(file['取材手记.txt'],/拍品由|测试拍品/);
+  assert.equal((file['取材手记.txt'].match(/密封出价/g)||[]).length,6);
 });
 
 test('key and network errors are not printed and foreign archives are not saved',async()=>{

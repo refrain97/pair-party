@@ -1,8 +1,8 @@
-import {act,newGame,view} from '../engine.mjs'
+import {act,newGame,view} from '../engine.mjs?v=2'
 import {connect,secret} from './wire.js'
 import {relay} from './relay.js'
 import {saveRoom,saveReel} from './db.js'
-import {archiveOnly} from './backup.js'
+import {archiveOnly} from './backup.js?v=2'
 
 export const API='https://pair-party-r97.vercel.app/api/room'
 const validName=n=>typeof n==='string'&&n.trim()&&n.length<=24
@@ -12,7 +12,9 @@ export class Session {
   constructor(room,ui){
     this.r=room;this.ui=ui;this.status='connecting';this.pending=null;this.queue=Promise.resolve();this.ticket=0
     this.offset=0;this.stopped=false;this.wait=new Map();this.tag='';this.wantsSync=false
-    this.cloud=room.mode==='cloud'
+    this.quick=room.mode==='quick'
+    this.cloud=room.mode==='cloud'||this.quick
+    this.misses=0
     this.playable=false
     this.mode='p2p'
   }
@@ -145,11 +147,12 @@ export class Session {
     const run=async()=>{
       if(this.stopped)return false
       const r=this.r,b={code:r.code,side:r.side,device:r.device,op,...params}
-      if(op==='join'){b.name=r.names[r.side];if(!r.side)b.hostKey=r.hostKey}
+      if(op==='join'){b.name=r.names[r.side];if(!r.side&&!this.quick)b.hostKey=r.hostKey}
       if(!force&&op==='sync')b.etag=this.tag
       try{
         const now=Date.now()
-        const post=()=>fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(14000)})
+        const url=this.quick?API.replace('/room','/quick'):API
+        const post=()=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(14000)})
         let res
         try{res=await post()}catch(e){if(!b.id||this.stopped)throw e}
         if(!res||b.id&&[429,502,503,504].includes(res.status)){
@@ -160,9 +163,19 @@ export class Session {
         const reply=await res.json()
         if(this.stopped)return false
         if(!res.ok){
-          if(res.status===403||op==='join'){this.status='denied';this.playable=false;this.error=reply.error;this.ui.render()}
-          this.ui.toast(reply.error||'连接出错，请重试');return false
+          const early=this.quick&&op==='join'&&r.side&&res.status===404&&++this.misses<4
+          const transient=early||res.status>=500||res.status===429&&!/已满|上限/.test(reply.error)
+          if(transient||res.status===403||res.status===404||op==='join'){
+            this.status=transient?'offline':'denied'
+            if(!transient)this.playable=false
+            this.error=early?'还没找到房间，正在重试。请核对房主页面上的邀请码。':reply.error
+            this.ui.render()
+          }
+          if(!early&&op!=='sync')this.ui.toast(reply.error||'连接出错，请重试')
+          return false
         }
+        this.error=null;this.misses=0
+        if(this.quick&&reply.expiresAt)r.expiresAt=reply.expiresAt
         this.offset=reply.serverTime-(now+Date.now())/2
         if(reply.unchanged&&this.status!=='offline')return true
         if(reply.unchanged){this.status=this.playable?'online':'waiting';this.ui.render();return true}
@@ -172,11 +185,13 @@ export class Session {
         this.status=this.playable?'online':'waiting';this.error=null
         this.changed();return true
       }catch{
+        if(this.stopped)return false
+        this.error='连不上云房间，正在重试。请试试切换 Wi-Fi 和手机流量。'
         this.status='offline';this.ui.render();if(op!=='sync')this.ui.toast('未能连上云房间，稍后再试');return false
       }finally{
         clearTimeout(this.timer)
         if(ticket===this.ticket&&!this.stopped&&this.status!=='denied'&&!document.hidden&&!(this.g.phase==='end'&&r.side===0)){
-          const delay=this.status==='offline'?6000:this.g.phase==='play'&&this.g.stage===0?650:this.g.phase==='lobby'?1900:1050
+          const delay=this.status==='offline'?6000:this.g.phase==='play'&&this.g.stage===0?650:this.g.phase==='lobby'?1400:1050
           this.timer=setTimeout(()=>this.api(this.tag?'sync':'join'),delay)
         }
       }

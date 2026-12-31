@@ -40,14 +40,15 @@ function nickname(value) {
   requireThat(name && [...name].length <= 16, 400, '请填写 1 至 16 字的昵称')
   return name
 }
-function ensureArchivable(text, code) {
+function ensureArchivable(text, secrets) {
   if (typeof text !== 'string') return
-  // An eligible nickname or guess must also pass the credentials guard in
+  // Every free-text field must also pass the credentials guard in
   // archiveOnly. Reject before a bad string can permanently block a restart.
   const clean = text.normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+  const compact = clean.toUpperCase().replace(/[\s-]/g, '')
   requireThat(!/(?:github_pat_|gh[oprsu]_)[\w-]{4,}|(?:bearer|token)\s+[\w.-]{6,}/i.test(clean) &&
-    !clean.toUpperCase().replace(/[\s-]/g, '').includes(code),
-    400, '请不要把邀请码或密钥填在昵称和猜词里')
+    !secrets.some(secret => compact.includes(secret.toUpperCase())),
+    400, '请不要把邀请码或密钥填在昵称、拍品和猜词里')
 }
 function revealed(room) {
   return archiveOnly({ game: room.game, names: room.members.map(member => member.name) })
@@ -213,8 +214,6 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
   async function execute(request) {
     const { op } = request
     if (op === 'archive') return archive(request)
-    if (op === 'join') ensureArchivable(request.name, code)
-    if (op === 'action' && request.action?.type === 'guess') ensureArchivable(request.action.text, code)
     if (op === 'sync') {
       // Coalesce hot unchanged polls. Never serve a full view or authorize a
       // mutation on this shortcut. No heartbeats are written to the store.
@@ -265,6 +264,136 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
     throw new Problem(409, '两人同时操作，请稍后重试')
   }
 
+  return httpApi(blob, env, execute, clock, { code, hostKey })
+}
+
+const QUICK_HOURS = 24 * 3600 * 1000
+const QUICK_SLOTS = 24
+const QUICK_WRITES = 1800
+const QUICK_FULL = '附近的临时房已满，请重新生成邀请码'
+const QUICK_MISSING = '房主还未建房或临时房已过期，请确认邀请码'
+
+// A fixed set of independently CAS-protected objects. All three candidates
+// are checked for an existing room before an empty/expired one is recycled.
+function candidates(code) {
+  const hash = createHash('sha256').update('quick/v1/' + code).digest()
+  const step = [1,5,7,11,13,17,19,23][hash[1] % 8]
+  return [0,1,2].map(i => (hash[0] + i * step) % QUICK_SLOTS)
+}
+
+export function createQuickApi(blob, env = process.env, clock = Date.now) {
+  const slots = Array.from({ length: QUICK_SLOTS }, (_, i) => ({
+    path: 'pair-party/quick/v1/slot-' + i + '.json'
+  }))
+  async function loadSlot(slot) {
+    if (slot.reading) return slot.reading
+    const before = slot.cache
+    slot.reading = (async () => {
+      const found = await blob.get(slot.path, { access: 'private', useCache: false,
+        ...(before ? { ifNoneMatch: before.tag } : {}) })
+      if (found?.statusCode === 304 && before) return { ...before, at: clock() }
+      if (!found) return null
+      requireThat(found.statusCode === 200 && found.blob?.etag && found.stream,
+        503, '暂时无法读取临时房，请重试')
+      const room = await new Response(found.stream).json()
+      requireThat(room.version === 1 && typeof room.quickId === 'string' &&
+        Number.isSafeInteger(room.expiresAt) && Number.isSafeInteger(room.writes),
+        503, '临时房版本不兼容')
+      return { room, tag: found.blob.etag.replace(/^W\/(?="[^"]+"$)/, ''), at: clock() }
+    })()
+    try {
+      const result = await slot.reading
+      if (slot.cache === before) slot.cache = result
+      return slot.cache
+    } finally { slot.reading = undefined }
+  }
+  function reply(snapshot, request) {
+    requireThat(snapshot.room.expiresAt > clock(), 404, QUICK_MISSING)
+    return { ...project(snapshot, request, clock()), expiresAt: snapshot.room.expiresAt }
+  }
+  async function execute(request) {
+    const { op, side, code } = request
+    requireThat(op !== 'archive', 403, '临时房的回忆仅保存在本机')
+    const quickId = digest('quick-room/' + code)
+    const possible = candidates(code).map(i => slots[i])
+    const canCreate = op === 'join' && side === 0
+    for (let attempt = 0; attempt < 5; attempt++) {
+      let found, free
+      for (const slot of possible) {
+        const previous = slot.cache
+        if (op === 'sync' && request.etag && previous?.room.quickId === quickId &&
+          clock() - previous.at < 350 && previous.room.expiresAt > clock()) {
+          try {
+            const quick = reply(previous, request)
+            if (quick.unchanged) return quick
+          } catch (err) { if (!(err instanceof Problem)) throw err }
+        }
+        const snapshot = await loadSlot(slot)
+        if (snapshot?.room.quickId === quickId) {
+          requireThat(snapshot.room.expiresAt > clock(), 404, QUICK_MISSING)
+          found = { slot, snapshot }
+          break
+        }
+        if (!snapshot || snapshot.room.expiresAt <= clock()) free ??= { slot, snapshot }
+      }
+      requireThat(found || canCreate, 404, QUICK_MISSING)
+      requireThat(found || free, 429, QUICK_FULL)
+      const { slot, snapshot } = found || free
+      const now = clock()
+      const room = found ? structuredClone(snapshot.room) : {
+        version: 1, quickId, expiresAt: now + QUICK_HOURS, writes: 0,
+        members: [null, null], pending: null, recent: [[], []], game: newGame(now)
+      }
+      if (canCreate && found) requireThat(room.members[0]?.device === request.device,
+        403, '房主只能使用原来的浏览器进入这间临时房')
+      if (op === 'sync') return reply(snapshot, request)
+      // Only an entirely new room can acquire a host binding. Restart clears
+      // the old game, but retains both seats, the write budget and expiry.
+      if (!update(room, { ...request, host: !found && canCreate }, now)) return reply(snapshot, request)
+      requireThat(++room.writes <= QUICK_WRITES, 429, '临时房操作次数已达上限，请先导出回忆')
+      try {
+        const put = await blob.put(slot.path, JSON.stringify(room), {
+          access: 'private', addRandomSuffix: false, contentType: 'application/json', ttlDays: 1,
+          ...(snapshot ? { ifMatch: snapshot.tag, allowOverwrite: true } : { allowOverwrite: false })
+        })
+        requireThat(put.etag, 503, '写入后未取得版本号，请重试')
+        const next = { room, tag: put.etag, at: clock() }
+        if (slot.cache === snapshot) slot.cache = next
+        return reply(next, request)
+      } catch (err) {
+        if (err instanceof Problem || (blob.BlobServiceRateLimited && err instanceof blob.BlobServiceRateLimited)) throw err
+        // A conflicting initial create may be reported as "already exists"
+        // rather than an ETag failure. Probe again before admitting anyone.
+        if (!(err instanceof blob.BlobPreconditionFailedError) &&
+          (snapshot || !/already exists|overwrite/i.test(err?.message || ''))) throw err
+        await sleep(15 * (attempt + 1) + Math.random() * 20)
+      }
+    }
+    throw new Problem(409, '两人同时操作，请稍后再试')
+  }
+  return httpApi(blob, env, execute, clock)
+}
+
+// Warm-instance burst control complements the persistent per-slot write cap.
+// Only a hash of the platform-provided address lives in this short-lived map.
+function quickLimiter(clock) {
+  const clients = new Map()
+  return (req, op) => {
+    const id = digest(String(req.headers['x-real-ip'] || req.socket?.remoteAddress || 'shared'))
+    const now = clock()
+    const prev = clients.get(id) || { at: now, tokens: 60, joins: 12 }
+    const elapsed = Math.max(0, now - prev.at)
+    const tokens = Math.min(60, prev.tokens + elapsed / 70)
+    const joins = Math.min(12, prev.joins + elapsed / 5000)
+    requireThat(tokens >= 1 && (op !== 'join' || joins >= 1), 429, '操作太频繁，请稍后再试')
+    clients.delete(id)
+    if (clients.size >= 256) clients.delete(clients.keys().next().value)
+    clients.set(id, { at: now, tokens: tokens - 1, joins: joins - (op === 'join' ? 1 : 0) })
+  }
+}
+
+function httpApi(blob, env, execute, clock, dedicated) {
+  const limit = dedicated ? null : quickLimiter(clock)
   return async function roomApi(req, res) {
     res.setHeader('Cache-Control', 'private, no-store, max-age=0')
     res.setHeader('Vary', 'Origin')
@@ -277,6 +406,7 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
     }
     try {
       const origin = req.headers.origin
+      requireThat(dedicated || origin, 403, '请从游戏页面进入')
       if (origin !== undefined) {
         const hosts = ['refrain97.github.io', req.headers.host, env.VERCEL_URL, env.VERCEL_PROJECT_PRODUCTION_URL]
         requireThat(hosts.some(host => host && origin === 'https://' + host), 403, '请从游戏页面进入')
@@ -288,21 +418,41 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
       if (req.method === 'OPTIONS') return reply(204)
       res.setHeader('Allow', 'POST, OPTIONS')
       requireThat(req.method === 'POST', 405, '请使用 POST')
-      requireThat(/^[A-Z0-9]{20}$/.test(code || '') && isKey(hostKey), 503, '房间尚未配置')
       const body = readBody(req)
-      requireThat(matches(body.code, code), 403, '邀请码不正确')
+      const code = dedicated ? dedicated.code : body.code
+      if (dedicated) {
+        requireThat(/^[A-Z0-9]{20}$/.test(code || '') && isKey(dedicated.hostKey), 503, '房间尚未配置')
+        requireThat(matches(body.code, code), 403, '邀请码不正确')
+      } else {
+        requireThat(typeof code === 'string' && /^P[2T][A-Z2-9]{18}$/.test(code),
+          400, '请核对临时房邀请码')
+        requireThat(!body.hostKey, 403, '临时房不需要房主密钥')
+      }
       requireThat((body.side === 0 || body.side === 1) && isKey(body.device), 400, '设备标识或座位无效')
       requireThat(['join','sync','approve','action','restart','archive'].includes(body.op), 400, '无法识别的操作')
-      const host = body.side === 0 && matches(body.hostKey, hostKey)
+      limit?.(req, body.op)
+      const host = !!dedicated && body.side === 0 && matches(body.hostKey, dedicated.hostKey)
       requireThat(!body.hostKey || host, 403, '请核对房主密钥')
+      const secrets = [code, body.device, ...(dedicated ? [dedicated.hostKey] : [])]
+      if (body.op === 'join') ensureArchivable(body.name, secrets)
+      if (body.op === 'action' && body.action?.type === 'guess') ensureArchivable(body.action.text, secrets)
+      if (body.op === 'action' && body.action?.type === 'ready' && Array.isArray(body.action.lots)) {
+        for (const lot of body.action.lots) {
+          ensureArchivable(lot?.name, secrets)
+          ensureArchivable(lot?.desc, secrets)
+        }
+      }
       const result = await execute({
-        op: body.op, side: body.side, host, device: digest('device/' + body.device),
+        op: body.op, side: body.side, host, code, device: digest('device/' + body.device),
         name: body.name, requestId: body.requestId, id: body.id, action: body.action,
         startAt: body.startAt, etag: body.op === 'sync' ? body.etag : undefined
       })
       reply(200, result)
     } catch (err) {
-      if (err instanceof Problem) return reply(err.status, { error: err.message })
+      if (err instanceof Problem) {
+        if (err.status === 429) res.setHeader('Retry-After', '5')
+        return reply(err.status, { error: err.message })
+      }
       if (blob.BlobServiceRateLimited && err instanceof blob.BlobServiceRateLimited) {
         res.setHeader('Retry-After', '4')
         return reply(429, { error: '操作太频繁，请稍后再试' })

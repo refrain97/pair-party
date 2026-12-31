@@ -10,7 +10,11 @@ const base = 'https://api.github.com/repos/' + name;
 const privateRepo = {full_name:name,private:true,visibility:'private'};
 const names = ['🍯 小熊','兔兔 🐇'];
 const move = (game,side,action) => act(game,side,action,game.startAt+60000*(game.history.length+1));
-function next(g) { for(const i of [0,1]) move(g,i,{type:'ready'}); }
+const lots = i => Array.from({length:5},(_,j)=>({name:(i?'兔子':'小熊')+'的约定'+j,
+  ...(j?{desc:'一起完成第'+j+'个愿望'}:{})}));
+function next(g) {
+  for(const i of [0,1]) move(g,i,g.phase==='lobby'?{type:'ready',lots:lots(i)}:{type:'ready'});
+}
 function firstRound() {
   const game=newGame(1723456789000);
   next(game);
@@ -76,7 +80,7 @@ test('idempotent backup strips current puzzles and recursively drops extra prope
   assert.equal(writes().length,1);
   assert.deepEqual(await listBackups(token),[{path,startAt:game.startAt}]);
   const raw=Buffer.from(files.get(path).content,'base64').toString();
-  assert.doesNotMatch(raw,/NEVER-EXPORT|NOT-IN|DEVICE-SECRET|ROOM-CODE|github_pat_|current/);
+  assert.doesNotMatch(raw,/NEVER-EXPORT|NOT-IN|DEVICE-SECRET|ROOM-CODE|github_pat_|current|review|deck|submissions|的约定/);
   const restored=await loadBackup(token,path);
   assert.deepEqual(restored.names,names);
   assert.equal(restored.game.phase,'result');
@@ -115,9 +119,9 @@ test('complete game survives archive projection and unsealed or credential-like 
   for(const side of [0,1]) for(const angle of [20,90,345]) move(game,side,{type:'shoot',angle});
   next(game);
   for(const side of [0,1]) move(game,side,{type:'alibi',answers:[0,1,2,3,2,1]});
-  for(let n=0;n<6;n++) {
+  for(let n=0;n<10;n++) {
     next(game);
-    move(game,0,{type:'bid',amount:7});
+    move(game,0,{type:'bid',amount:3});
     assert.ok(!JSON.stringify(archiveOnly(run)).includes(game.current.lot.name));
     move(game,1,{type:'bid',amount:0});
   }
@@ -125,13 +129,79 @@ test('complete game survives archive projection and unsealed or credential-like 
   const {path}=await saveBackup(token,run);
   const saved=await loadBackup(token,path);
   assert.deepEqual(saved,archiveOnly(run));
-  assert.equal(saved.game.history.length,12);
+  assert.equal(saved.game.history.length,16);
+  assert.equal(saved.game.lotCount,10);
+  assert.ok(saved.game.history.every(row=>row.lotCount===10));
+  const sold=saved.game.history.filter(r=>r.stage===5);
+  assert.equal(sold.filter(row=>row.lot.author===1).length,5);
+  assert.equal(sold.filter(row=>row.lot.desc==='').length,2);
   assert.equal(saved.game.history.at(-1).winner,0);
   assert.equal(saved.game.phase,'end');
   assert.equal(saved.game.endedAt,game.endedAt);
   await assert.rejects(saveBackup(token,{game,names:[token,'玩家二']}),/凭据/);
   game.phase='play';
   await assert.rejects(saveBackup(token,run),/已揭晓/);
+  assert.equal(writes().length,1);
+});
+
+test('six-lot histories remain unchanged while variable alibi questions and Unicode lots are preserved',async t=>{
+  const {writes}=mockRepo(t);
+  const run=firstRound();
+  const {game}=run;
+  next(game);move(game,1,{type:'skip'});
+  next(game);
+  for(const side of [0,1]) {
+    move(game,side,{type:'stroke',stroke:{color:'#a33422',width:8,points:[[10,20]]}});
+    move(game,side,{type:'submit'});
+  }
+  next(game);
+  for(const side of [0,1]) act(game,side,{type:'memory',answers:game.current.items},game.current.revealUntil+1);
+  next(game);
+  for(const side of [0,1]) for(const angle of [0,90,1])move(game,side,{type:'shoot',angle});
+  next(game);
+  game.current.questions=game.current.questions.slice(0,1);
+  for(const side of [0,1])move(game,side,{type:'alibi',answers:[1]});
+  next(game);
+  for(const side of [0,1])move(game,side,{type:'bid',amount:0});
+  const firstLot=game.history.at(-1).lot;
+  firstLot.unrevealed='NEVER';
+  firstLot.name='🎉'.repeat(24);
+  firstLot.desc='🎁'.repeat(80);
+  const clean=archiveOnly(run);
+  assert.equal(clean.game.history[5].matches,1);
+  assert.equal(clean.game.history.at(-1).lot.desc,firstLot.desc);
+  assert.ok(!JSON.stringify(clean).includes('NEVER'));
+  firstLot.name+='🔔';
+  assert.throws(()=>archiveOnly(run));
+  firstLot.name='晚餐';
+  firstLot.desc=token;
+  assert.throws(()=>archiveOnly(run),/凭据/);
+  delete firstLot.desc;
+  assert.equal(archiveOnly(run).game.history.at(-1).lot.desc,'');
+  firstLot.author=4;
+  assert.throws(()=>archiveOnly(run));
+  // Model an older saved record, with neither lotCount nor authors.
+  delete game.lotCount;
+  delete game.deck;
+  delete firstLot.author;
+  firstLot.desc='以前的拍品说明';
+  for(let n=1;n<6;n++) {
+    next(game);
+    for(const side of [0,1]) move(game,side,{type:'bid',amount:0});
+  }
+  next(game);
+  for(const row of game.history)delete row.lotCount;
+  const before=structuredClone(game);
+  const legacy=archiveOnly(run);
+  assert.deepEqual(game,before);
+  assert.equal(legacy.game.history.length,12);
+  assert.ok(!JSON.stringify(legacy).includes('lotCount'));
+  assert.ok(!JSON.stringify(legacy).includes('author'));
+  const {path}=await saveBackup(token,run);
+  game.lotCount=6;
+  game.history.at(-1).lotCount=6;
+  assert.equal((await saveBackup(token,run)).unchanged,true);
+  assert.deepEqual(await loadBackup(token,path),legacy);
   assert.equal(writes().length,1);
 });
 

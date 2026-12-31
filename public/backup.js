@@ -5,8 +5,7 @@ const ROOT = 'https://api.github.com/repos/' + DATA_REPO;
 const FORMAT = 'pair-party-archive-1';
 const MAX_BYTES = 550000;
 const PATH = /^games\/(\d{1,15})\.json$/;
-const ROUNDS = [2,1,1,1,1,6];
-const ORDER = ROUNDS.flatMap((count,s)=>Array.from({length:count},(_,i)=>[s,i]));
+const ORDER = [2,1,1,1,1,10].flatMap((count,s)=>Array.from({length:count},(_,i)=>[s,i]));
 
 function check(pass, message='对局资料格式异常，已停止备份或读取') {
   if(!pass) throw new Error(message);
@@ -43,16 +42,25 @@ const drawing = rows => {
   },0);
 };
 const things = xs=>list(xs,8,value=>str(value,16));
+const lotText = (value,limit) => {
+  // The editor counts Unicode code points, including non-BMP emoji.
+  const text=str(value,limit*2);
+  check([...text].length<=limit);
+  return text;
+};
 
 // Positive field lists at every level, including stroke points. Neither the
 // current puzzle nor the room code, key, peer ID or cookies belong in Git.
-function round(row,i) {
+function round(row,i,lotCount) {
   const [stage,round] = ORDER[i];
   check(row.stage===stage && row.round===round && row.endedAt>=row.startedAt);
+  check(row.lotCount===undefined || row.lotCount===lotCount);
   const safe = {
     stage,round,startedAt:stamp(row.startedAt),endedAt:stamp(row.endedAt),
     coins:pair(row.coins,coin),delta:pair(row.delta,x=>num(x,999,-999))
   };
+  // Keep the original six-lot representation byte-compatible on re-projection.
+  if(lotCount===10) safe.lotCount=lotCount;
   if(row.submittedAt) safe.submittedAt = pair(row.submittedAt,x=>x===null ? null : stamp(x));
   switch(stage) {
     case 0:
@@ -67,28 +75,43 @@ function round(row,i) {
       check(Number.isFinite(s.angle) && s.angle>=0 && s.angle<=360);
       return {angle:s.angle,hit:flag(s.hit),at:stamp(s.at)};
     }))};
-    case 4: return {...safe,story:str(row.story,500),matches:num(row.matches,6),
-      questions:list(row.questions,6,q=>({text:str(q.text),options:list(q.options,4,x=>str(x))})),
-      answers:pair(row.answers,xs=>list(xs,6,x=>num(x,3)))};
-    case 5: return {...safe,lot:{name:str(row.lot.name),desc:str(row.lot.desc,500)},
-      winner:row.winner===null ? null : index(row.winner),bids:pair(row.bids,coin)};
+    case 4: {
+      const questions=list(row.questions,6,q=>({text:str(q.text),options:list(q.options,4,x=>str(x))}),1);
+      return {...safe,story:str(row.story,500),matches:num(row.matches,questions.length),questions,
+        answers:pair(row.answers,xs=>list(xs,questions.length,x=>num(x,3)))};
+    }
+    case 5: {
+      const lot=lotCount===10
+        ? {name:lotText(row.lot.name,24),desc:lotText(row.lot.desc??'',80),author:index(row.lot.author)}
+        : {name:str(row.lot.name),desc:str(row.lot.desc??'',500)};
+      check(lot.name.trim().length>0);
+      return {...safe,lot,winner:row.winner===null ? null : index(row.winner),bids:pair(row.bids,coin)};
+    }
   }
 }
 
 export function archiveOnly({game,names}) {
   check(game && ['play','result','end'].includes(game.phase) && Array.isArray(game.history) &&
     game.history.length>0, '先揭晓一轮游戏，再备份回忆');
+  const lotCount=game.lotCount ?? game.history[0]?.lotCount ?? 6;
+  check(lotCount===6 || lotCount===10);
+  const length=ORDER.length-10+lotCount;
   const current = ORDER.findIndex(([stage,n])=>stage===game.stage && n===game.round);
   const limit = current + (game.phase==='play'?0:1);
-  check(current>=0 && game.history.length===limit &&
-    (game.phase!=='end'||limit===ORDER.length),'只能备份双方已揭晓的完整轮次');
-  const history = game.history.map(round);
+  check(current>=0 && current<length && game.history.length===limit &&
+    (game.phase!=='end'||limit===length),'只能备份双方已揭晓的完整轮次');
+  const history = game.history.map((row,i)=>round(row,i,lotCount));
+  if(lotCount===10) {
+    const submitted=[0,0];
+    for(const row of history) if(row.stage===5) check(++submitted[row.lot.author]<=5);
+  }
   const last = history.at(-1);
   const ended = game.phase==='end';
   const startAt = stamp(game.startAt);
   check(startAt>0);
   return {names:pair(names,x=>str(x,80)),game:{
     startAt,phase:ended?'end':'result',stage:last.stage,round:last.round,coins:[...last.coins],history,
+    ...(lotCount===10 ? {lotCount} : {}),
     ...(ended ? {endedAt:stamp(game.endedAt || last.endedAt)} : {})
   }};
 }

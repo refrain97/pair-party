@@ -57,7 +57,8 @@ const CASES = [
     return {text, options};
   })
 }));
-const LOTS = [
+// Keep these in their original order for saved games already in progress.
+const LEGACY_LOTS = [
   ['点菜特权', '下一次约会吃什么，由得主拍板。对方负责找店和订位。'],
   ['专属摄影师', '选一个喜欢的地方，请对方当半小时摄影师，拍出三张你满意的照片。'],
   ['睡前电台', '点一首歌或一个故事，请对方录一段只属于你的睡前节目。'],
@@ -65,7 +66,7 @@ const LOTS = [
   ['回到那一天', '挑一个共同回忆，请对方复刻那天的一顿饭、一张照片或一段路。'],
   ['神秘约会日', '选个两个人都有空的日子，让对方提前安排完整的一天，出发前只透露穿搭。'],
 ].map(([name,desc]) => ({name,desc}));
-const ROUNDS = [2,1,1,1,1,6];
+const ROUNDS = [2,1,1,1,1,10];
 const CLOCK = 20_000;
 
 function check(ok, message='这一步还不能操作，请刷新后再试') {
@@ -83,14 +84,109 @@ const blank = () => [false,false];
 const pair = n => [n,n];
 const integer = (n, high) => Number.isInteger(n) && n >= 0 && n <= high;
 
+export function catalog() {
+  return structuredClone({
+    words:WORDS.map(({word,hint}) => ({word,hint,aliases:ALIASES[word] || []})),
+    things:THINGS, cases:CASES
+  });
+}
+
+// Two words must not accept the same answer, even through an alias.
+function distinct(a,b) {
+  const alternatives = [b,...(ALIASES[b]||[])];
+  return ![a,...(ALIASES[a]||[])].some(x=>alternatives.includes(x));
+}
+
+function indices(values, size, minimum, message) {
+  check(Array.isArray(values) && values.length>=minimum && values.length<=size &&
+    [...values].every(n=>integer(n,size-1)) && new Set(values).size===values.length, message);
+  return [...values];
+}
+
+function selection(input) {
+  if (input===undefined || input===null) return null;
+  const words=indices(input.words,WORDS.length,2,'请至少保留两个不同的画题');
+  check(words.some(i=>words.some(j=>distinct(WORDS[i].word,WORDS[j].word))),
+    '请至少保留两个答案不重叠的画题');
+  const things=indices(input.things,THINGS.length,16,'请至少保留 16 件不同的橱窗物品');
+  const cases=input.cases;
+  check(Array.isArray(cases) && cases.length>0 && cases.length<=CASES.length,'请至少保留一个案件');
+  const ids=indices(Array.from(cases,c=>c?.index),CASES.length,1,'请重新选择案件，不可重复');
+  return {words,things,cases:ids.map((index,i)=>({
+    index,
+    questions:indices(cases[i].questions,CASES[index].questions.length,1,'每个勾选的案件至少保留一道题，且不可重复')
+  }))};
+}
+
+function lotText(raw,limit) {
+  check(typeof raw==='string' && raw.length<=512,'请填写简短的拍品文字');
+  const text=raw.normalize('NFKC').replace(/[\r\n\t\u2028\u2029]+/g,' ')
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu,'').trim();
+  check(!/(?:github_pat_|gh[oprsu]_)[\w-]{4,}|(?:bearer|token)\s+[\w.-]{6,}|(?:sk-|sk_live_)[\w-]{12,}/i.test(text)
+    && !/(?:^|[^A-Za-z0-9])(?:[A-Z0-9]{5}[ -]?){3}[A-Z0-9]{5}(?:$|[^A-Za-z0-9])|[A-Za-z0-9]{32}/.test(text),
+    '请不要把邀请码或密钥写进拍品');
+  check([...text].length<=limit,limit===24?'每个拍品名称最多 24 个字':'每份拍品说明最多 80 个字');
+  return text;
+}
+
+function submissions(lots) {
+  check(Array.isArray(lots) && lots.length===5,'请先写好你的 5 份拍品');
+  const seen=new Set();
+  return Array.from(lots,lot=>{
+    check(lot && typeof lot==='object' && !Array.isArray(lot),'拍品格式不正确');
+    const name=lotText(lot.name,24);
+    const desc=lotText(lot.desc===undefined?'':lot.desc,80);
+    check(name,'请为每份拍品填写名称');
+    const key=name.replace(/\s/g,'').toLowerCase();
+    // Only compare the sender's own list. Checking across lists would reveal
+    // the other player's secret offers through validation errors.
+    check(!seen.has(key),'你的 5 份拍品需要不同的名称');
+    seen.add(key);
+    return {name,desc};
+  });
+}
+
+function lobby(g,side,a,now) {
+  const pending=g.submissions || [null,null];
+  const ready=pending.map(Boolean);
+  if (a.type==='unready') {
+    check(ready[side] && !ready[1-side],'只有已提交且还在等对方时才能撤回');
+    g.submissions[side]=null;
+    g.ready[side]=false;
+    if(side===0) g.review=null;
+    return;
+  }
+  check(a.type==='ready','先提交拍品，等双方准备好再开场');
+  if(ready[side]) return;
+  check(side===0 || a.review==null,'只有房主能选择题库');
+  const lots=submissions(a.lots);
+  const review=side===0 ? selection(a.review) : g.review;
+  // Legacy lobbies have no submissions. Their old ready bits cannot count
+  // towards a game which now requires five offers from each participant.
+  g.lotCount=10;
+  g.submissions=pending;
+  g.submissions[side]=lots;
+  g.ready=ready;
+  g.ready[side]=true;
+  g.review=review || null;
+  if(!ready[1-side]) return;
+  const decks=pending.map((rows,author)=>shuffled(rows).map(lot=>({...lot,author})));
+  const first=Math.random()<0.5?0:1;
+  g.deck=Array.from({length:10},(_,i)=>decks[(i+first)%2][Math.floor(i/2)]);
+  delete g.submissions;
+  g.ready=blank();
+  begin(g,now);
+}
+
 export function newGame(now=Date.now()) {
   return {phase:'lobby', stage:0, round:0, ready:blank(), coins:[0,0], startAt:now,
-    history:[], current:null};
+    history:[], current:null,lotCount:10,submissions:[null,null],review:null};
 }
 
 function begin(g, now) {
   if (g.phase === 'result') {
-    if (g.round + 1 < ROUNDS[g.stage]) g.round++;
+    const count = g.stage===5 ? g.lotCount || LEGACY_LOTS.length : ROUNDS[g.stage];
+    if (g.round + 1 < count) g.round++;
     else if (g.stage + 1 < ROUNDS.length) {g.stage++; g.round = 0;}
     else {g.phase = 'end'; g.endedAt = now; return;}
   }
@@ -98,25 +194,41 @@ function begin(g, now) {
   const c = g.current = {startedAt:now, done:blank(), submittedAt:[null,null]};
   switch (g.stage) {
     case 0: {
-      const words = WORDS.filter(({word}) => !g.history.some(r => r.word === word || ALIASES[word]?.includes(r.word)));
+      const pool=g.review ? g.review.words.map(i=>WORDS[i]) : WORDS;
+      const words=g.round===0
+        ? pool.filter(w=>pool.some(other=>distinct(w.word,other.word)))
+        : pool.filter(w=>distinct(w.word,g.history[0].word));
       Object.assign(c, words[Math.floor(Math.random()*words.length)], {drawer:g.round, strokes:[], guesses:[]});
       break;
     }
     case 1: c.strokes = [[],[]]; break;
     case 2: {
-      const options = shuffled(THINGS).slice(0,16);
+      const options = shuffled(g.review ? g.review.things.map(i=>THINGS[i]) : THINGS).slice(0,16);
       Object.assign(c,{items:shuffled(options).slice(0,8),options,revealUntil:now+CLOCK,answers:[null,null]});
       break;
     }
     case 3: c.shots = [[],[]]; break;
-    case 4: Object.assign(c, structuredClone(CASES[Math.floor(Math.random()*CASES.length)]), {answers:[null,null]}); break;
-    case 5: Object.assign(c, {lot:{...LOTS[g.round]}, bids:[null,null]}); break;
+    case 4: {
+      const choices=g.review?.cases;
+      const selected=choices?.[Math.floor(Math.random()*choices.length)];
+      const item=CASES[selected?.index ?? Math.floor(Math.random()*CASES.length)];
+      const questions=selected ? selected.questions.map(i=>item.questions[i]) : item.questions;
+      Object.assign(c,{story:item.story,questions:structuredClone(questions),answers:[null,null]});
+      delete g.review;
+      break;
+    }
+    case 5: {
+      const lot=g.deck ? g.deck.shift() : {...LEGACY_LOTS[g.round]};
+      if(g.deck?.length===0) delete g.deck;
+      Object.assign(c,{lot,bids:[null,null]});
+      break;
+    }
   }
 }
 
 function finish(g, now, delta, extra={}) {
   g.coins = g.coins.map((balance,i) => balance + delta[i]);
-  g.history.push({stage:g.stage,round:g.round,...g.current,...extra,done:pair(true),
+  g.history.push({stage:g.stage,round:g.round,lotCount:g.lotCount || LEGACY_LOTS.length,...g.current,...extra,done:pair(true),
     endedAt:now,delta,coins:[...g.coins]});
   g.current = null;
   g.phase = 'result';
@@ -206,11 +318,11 @@ function shoot(g, side, a, now) {
 function alibi(g, side, a, now) {
   const c = g.current;
   check(a.type === 'alibi' && Array.isArray(a.answers) && a.answers.length === c.questions.length &&
-    [...a.answers].every(n => integer(n,3)), '请把六道题都答完');
+    [...a.answers].every(n => integer(n,3)), '请把本案的 '+c.questions.length+' 道题都答完');
   c.answers[side] = [...a.answers];
   if (lock(c,side,now)) {
     const matches = c.answers[0].filter((n,i)=>n===c.answers[1][i]).length;
-    finish(g,now,pair(6 + 3*matches),{matches});
+    finish(g,now,pair(6 + Math.round(18*matches/c.questions.length)),{matches});
   }
 }
 
@@ -236,6 +348,7 @@ export function act(game, side, action, now=Date.now()) {
     if (Object.hasOwn(action,k)) check(action[k] === game[k], '已经进入下一步，刷新后继续');
   }
   check(game.phase !== 'end', '本局已结束，可到回忆中查看');
+  if (game.phase === 'lobby') return lobby(game,side,action,now);
   if (game.phase !== 'play') {
     check(action.type === 'ready', '等双方准备好再继续');
     if (game.ready[side]) return;
@@ -254,7 +367,14 @@ export function act(game, side, action, now=Date.now()) {
 export function view(game, side, now=Date.now()) {
   check(integer(side,1), '请先加入房间');
   const {phase,stage,round,ready,coins,startAt,history,current:c} = game;
-  const out = {phase,stage,round,ready,coins,startAt,history,current:null};
+  const lotCount=phase==='lobby' ? 10 : game.lotCount || LEGACY_LOTS.length;
+  const out = {phase,stage,round,ready,coins,startAt,history,current:null,lotCount};
+  if (phase==='lobby') {
+    out.ready=game.submissions?.map(Boolean) || blank();
+    out.ownLots=structuredClone(game.submissions?.[side] || null);
+    if(side===0) out.review=structuredClone(game.review || null);
+    return out;
+  }
   if (phase === 'end') out.endedAt = game.endedAt;
   if (phase !== 'play') return out;
   const current = out.current = {startedAt:c.startedAt, done:c.done};

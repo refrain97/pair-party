@@ -10,6 +10,9 @@ const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const tag = (text, tone='') => `<span class="pg-tag ${tone}">${text}</span>`;
 const coin = '<span class="pg-coin" aria-hidden="true">✦</span>';
 const marker = n => (n+1).toString().padStart(2,'0');
+// Older games started with six house lots and have no lotCount.
+const lotCount = (s,r) => r?.lotCount || s.ctx.game.lotCount || 6;
+const author = (s,lot) => [0,1].includes(lot?.author) ? `${who(s,lot.author)} 写的` : '双人限定';
 const user = (s,i) => esc(s.ctx.names[i] || (i ? '玩家二' : '玩家一'));
 const self = s => s.ctx.side;
 const other = s => 1-self(s);
@@ -103,7 +106,7 @@ function locked(s){
     1:['肖像已封存','两幅画会一起拆封，看看彼此眼中的自己。'],
     2:['答案已锁定',`<span class="pg-emojis">${(c.answers||[]).map(esc).join(' ')}</span>`],
     4:['口供已密封','等另一份口供交上来，再一起对答案。'],
-    5:[c.bid ? '出价已密封' : '这次先不拍',`${esc(c.lot?.name)} · ${c.bid ? '我出 '+esc(c.bid)+' 枚金币' : '保留金币'}`]
+    5:[c.bid ? '出价已密封' : '这次先不拍',`${author(s,c.lot)}「${esc(c.lot?.name)}」 · ${c.bid ? '我出 '+esc(c.bid)+' 枚金币' : '保留金币'}`]
   })[s.ctx.game.stage];
   body(s,wait(s,label,detail));
 }
@@ -481,7 +484,7 @@ function alibi(s){
     <div class="pg-line">${tag('两人独立作答','yellow')}<div data-pg="other"></div></div>
     <div class="pg-story">${s.ctx.art(4,66)}<p>${esc(c.story)}</p></div>
     <div data-pg="question"></div>
-    <p class="pg-tip pg-center">两份口供每对上 1 题，各 +3。交卷各得 6 枚。</p>
+    <p class="pg-tip pg-center">交卷各得 6 枚。另有 18 枚默契奖，按答案相同的比例计算，四舍五入。</p>
   </section>`);
   function show(){
     const q=c.questions[page], last=page===c.questions.length-1;
@@ -510,18 +513,18 @@ function alibi(s){
   show();
   s.update=()=>patch(s,'other',status(s));
 }
-function lotCard(s,lot,round){
+function lotCard(s,lot,round,count=lotCount(s)){
   return `<div class="pg-lot">
     <div class="pg-lot-art">${s.ctx.art(5,90)}</div>
-    <div><small>双人限定　NO. ${marker(round)} / 06</small>
+    <div class="pg-lot-detail"><small>NO. ${marker(round)} / ${esc(String(count).padStart(2,'0'))}　·　${author(s,lot)}</small>
       <h3>${esc(lot.name)}</h3>
-      <p>${esc(lot.desc)}</p>
+      ${lot.desc?`<p>${esc(lot.desc)}</p>`:''}
     </div>
   </div>`;
 }
 function auction(s){
   const g=s.ctx.game, money=g.coins[self(s)], lot=g.current.lot;
-  const start=Math.ceil(money/(6-g.round));
+  const start=Math.ceil(money/Math.max(1,lotCount(s)-g.round));
   body(s,`<section class="panel pg-pad">
     ${lotCard(s,lot,g.round)}
     <div class="pg-line">
@@ -537,7 +540,7 @@ function auction(s){
       <div class="pg-presets">
         ${[.1,.25,.5,1].map((f,i)=>button('part'+i,['一成','四分之一','一半','全部'][i],'small ghost',!money)).join('')}
       </div>
-      <p class="pg-tip">每人出价一次，同时揭晓。价高者获得并扣款，同价流拍。出价后不能修改。</p>
+      <p class="pg-tip">两人各出价一次，密封后不能改。价高者支付金币、享受权益，另一人兑现。同价流拍。</p>
       <div class="pg-row">
         ${button('pass','不竞拍','ghost')}
         ${button('bid','密封出价','primary')}
@@ -589,7 +592,7 @@ function recap(s,r){
         <div class="pg-line"><b>${who(s,i)} · 命中 ${r.scores[i]} 球</b><span class="pg-shotline">${shotTag(r.shots[i])}</span></div>
        `).join('')}</div>`];
     case 4:
-      return [`口供对上了 ${r.matches} / 6`,`<div class="pg-records">
+      return [`口供对上了 ${r.matches} / ${r.questions.length}`,`<p class="pg-center pg-tip">每人交卷 +6，默契奖 +${Math.round(18*r.matches/r.questions.length)}</p><div class="pg-records">
         <div>${sides.map(i=>`<b>${who(s,i)}</b>`).join('')}</div>
         ${r.questions.map((q,j)=>`<section class="${r.answers[0][j]===r.answers[1][j]?'same':''}">
           <strong>${esc(q.text)} ${r.answers[0][j]===r.answers[1][j]?icon(s,'check',16):''}</strong>
@@ -598,7 +601,8 @@ function recap(s,r){
        </div>`];
     case 5:
       return [r.winner===null ? r.bids[0]?'同价流拍':'双方都没出价' : `${who(s,r.winner)} 拍到啦！`,`
-        ${lotCard(s,r.lot,r.round)}
+        ${lotCard(s,r.lot,r.round,lotCount(s,r))}
+        ${r.winner===null?'':`<p class="pg-fulfil">${icon(s,'gift')} ${who(s,r.winner)} 享受，由 ${who(s,1-r.winner)} 兑现</p>`}
         <div class="pg-bids">${sides.map(i=>`<div class="${r.winner===i?'won':''}"><b>${who(s,i)}</b><span>${r.bids[i]?`出价 ${r.bids[i]} 枚`:'未竞拍'}</span></div>`).join('')}</div>`];
   }
 }
@@ -606,7 +610,7 @@ function result(s){
   const r=s.ctx.game.history.at(-1);
   const [title,detail]=recap(s,r);
   const next=r.stage===0&&r.round===0?'交换画手':r.stage===5?
-    r.round===5?'查看本局回忆':'下一件拍品':'下一关 · '+stages[r.stage+1];
+    r.round+1>=lotCount(s,r)?'查看本局回忆':'下一件拍品':'下一关 · '+stages[r.stage+1];
   body(s,`<section class="panel pg-pad pg-result">
     <div class="pg-result-title">${tag('本轮揭晓','yellow')}<h3>${title}</h3></div>
     ${detail}

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {newGame,act,view} from '../engine.mjs';
+import {newGame,act,view,catalog} from '../engine.mjs';
 
+const gifts=side=>Array.from({length:5},(_,i)=>({name:(side?'月亮':'太阳')+'礼物'+i,desc:'回忆'+i}));
+const entry=side=>({type:'ready',lots:gifts(side)});
+const chosen=()=>({words:[0,1],things:Array.from({length:16},(_,i)=>i),cases:[{index:1,questions:[0,2,3,5]}]});
 const stroke = {type:'stroke', stroke:{color:'#ef6233',width:4,points:[[0,0],[55,50],[600,420]]}};
 
 function session() {
@@ -17,11 +20,12 @@ function session() {
     wait(ms) { clock += ms; },
     start() {
       const before = room.game.phase;
-      room.send(0,{type:'ready'});
-      room.send(0,{type:'ready'});
+      const request=side=>before==='lobby'?entry(side):{type:'ready'};
+      room.send(0,request(0));
+      room.send(0,request(0));
       assert.equal(room.game.phase,before);
       assert.deepEqual(room.game.ready,[true,false]);
-      room.send(1,{type:'ready'});
+      room.send(1,request(1));
       assert.deepEqual(room.game.ready,[false,false]);
     },
     reject(side,action) {
@@ -124,11 +128,18 @@ test('play through all six stages with private submissions, reconnections and ar
   const lots = new Set();
   for(const [a,b,winner,balance] of [
     [10,8,0,[64,73]], [2,2,null,[64,73]], [0,0,null,[64,73]],
+    [0,0,null,[64,73]], [0,0,null,[64,73]], [0,0,null,[64,73]], [0,0,null,[64,73]],
     [0,30,1,[64,43]], [64,43,0,[0,43]], [0,43,1,[0,0]]
   ]) {
     r.start();
     assert.equal(r.game.stage,5);
-    lots.add(r.see(0).current.lot.name);
+    const {name,author}=r.see(0).current.lot;
+    assert.ok(gifts(author).some(x=>x.name===name));
+    const previousLot=r.see(1).history.at(-1).lot;
+    if(previousLot) assert.notEqual(author,previousLot.author);
+    lots.add(name);
+    const masked=JSON.stringify(r.see(0));
+    for(const secret of [...gifts(0),...gifts(1)]) if(!lots.has(secret.name)) assert.ok(!masked.includes(secret.name));
     r.reject(0,{type:'bid',amount:-1});
     r.reject(1,{type:'bid',amount:1.5});
     r.reject(1,{type:'bid',amount:r.game.coins[1]+1});
@@ -145,12 +156,14 @@ test('play through all six stages with private submissions, reconnections and ar
     assert.equal(sale.winner,winner);
     assert.deepEqual(sale.coins,balance);
   }
-  assert.equal(lots.size,6);
+  assert.equal(lots.size,10);
   r.start();
   assert.equal(r.game.phase,'end');
   r.reject(0,{type:'ready'});
   assert.deepEqual(r.see(0),r.see(1));
-  assert.equal(r.game.history.length,12);
+  assert.equal(r.game.history.length,16);
+  assert.equal(r.see(0).lotCount,10);
+  assert.ok(r.game.history.every(row=>row.lotCount===10));
   let last = r.game.startAt;
   let coins = [0,0];
   for(const record of r.game.history) {
@@ -207,4 +220,138 @@ test('rapid pen strokes are validated and committed as one ordered batch',()=>{
   assert.deepEqual(r.see(1).current.strokes.map(s=>s.width),[4,15]);
   r.send(0,{type:'undo'});
   assert.deepEqual(r.see(0).current.strokes.map(s=>s.width),[4]);
+});
+
+test('lobby submissions are private, reversible before launch and not editable by resending ready',()=>{
+  const r=session();
+  assert.equal(r.see(0).ownLots,null);
+  assert.equal(r.see(0).review,null);
+  assert.equal('review' in r.see(1),false);
+  const packet={...entry(0),review:chosen()};
+  packet.lots[0]={name:'  美食日   ',desc:' 第二份\n冰淇淋   ',author:1};
+  packet.lots[1]={name:'约会'};
+  packet.lots[2]={name:'🎁'.repeat(24),desc:'🌙'.repeat(80)};
+  r.send(0,packet);
+  assert.deepEqual(r.see(0).ownLots[0],{name:'美食日',desc:'第二份 冰淇淋'});
+  assert.deepEqual(r.see(0).ownLots[1],{name:'约会',desc:''});
+  assert.equal(r.see(1).ownLots,null);
+  assert.ok(!JSON.stringify(r.see(1)).includes('美食日'));
+  packet.review.words[0]=100000;
+  packet.lots[0].name='已篡改';
+  assert.deepEqual(r.see(0).review,chosen());
+  assert.equal(r.see(0).ownLots[0].name,'美食日');
+  r.send(0,entry(0));
+  assert.equal(r.see(0).ownLots[0].name,'美食日');
+  r.reject(1,{type:'unready'});
+  r.send(0,{type:'unready'});
+  assert.deepEqual(r.see(0).ready,[false,false]);
+  assert.equal(r.see(0).ownLots,null);
+  assert.equal(r.see(0).review,null);
+  r.send(1,entry(1));
+  assert.deepEqual(r.see(1).ownLots,gifts(1));
+  assert.ok(!JSON.stringify(r.see(0)).includes(gifts(1)[0].name));
+  r.send(1,{type:'unready'});
+  r.send(1,entry(1));
+  r.send(0,entry(0));
+  for(const side of [0,1]) {
+    const v=r.see(side);
+    assert.equal(v.phase,'play');
+    assert.equal('ownLots' in v,false);
+    assert.equal('review' in v,false);
+    assert.equal('deck' in v,false);
+    assert.ok(!JSON.stringify(v).includes(gifts(side)[0].name));
+  }
+  r.reject(0,{type:'unready'});
+});
+
+test('invalid lots and reviews are rejected without changing a waiting player’s submission',()=>{
+  const r=session();
+  for(const lots of [null,[],gifts(1).slice(1),[...gifts(1),{}],Array(5).fill({name:'礼物'})])
+    r.reject(1,{type:'ready',lots});
+  for(const invalid of [null,{}, {name:'  '},{name:1},{name:'礼物',desc:7},
+    {name:'月亮 礼物１'},{name:'a'.repeat(25)},{name:'足疗',desc:'🐱'.repeat(81)},
+    {name:'钥匙',desc:'github_pat_fakeExample000'}, {name:'钥匙',desc:'ABCDE-FGHIJ-KLMNO-PQRST'},
+    {name:'钥匙',desc:'Bearer aabbccddeeff'}, {name:'钥匙',desc:'sk-'+'x'.repeat(40)}]) {
+    const lots=gifts(1); lots[0]=invalid;
+    r.reject(1,{type:'ready',lots});
+  }
+  r.reject(1,{...entry(1),review:chosen()});
+  const c=catalog();
+  const synonyms=c.words.map(({word},i)=>['海洋馆','水族馆'].includes(word)?i:null).filter(i=>i!==null);
+  assert.equal(synonyms.length,2);
+  r.send(1,entry(1));
+  for(const bad of [
+    {words:[0]}, {words:[1,1]}, {words:[1,-1]}, {words:[1,c.words.length]}, {words:synonyms},
+    {things:chosen().things.slice(1)}, {things:Array(16).fill(0)}, {things:[...chosen().things,null]},
+    {cases:[]}, {cases:[null]}, {cases:[{index:0,questions:[]}]},
+    {cases:[{index:0,questions:[2,2]}]},{cases:[{index:0,questions:[6]}]},
+    {cases:[{index:c.cases.length,questions:[0]}]},{cases:[...chosen().cases,...chosen().cases]}
+  ]) r.reject(0,{...entry(0),review:{...chosen(),...bad}});
+  assert.deepEqual(r.see(1).ownLots,gifts(1));
+});
+
+test('catalog choices limit both drawing rounds, all memory options and case questions; scoring scales to count',()=>{
+  const r=session();
+  const c=catalog();
+  const filter=chosen();
+  const expectedWords=filter.words.map(i=>c.words[i].word);
+  c.words[0].word='替换题';
+  c.words[0].aliases.push('额外答案');
+  c.cases[1].questions[0].text='改题';
+  assert.notDeepEqual(c,catalog());
+  r.send(1,entry(1));
+  r.send(0,{...entry(0),review:filter});
+  const words=[];
+  for(const i of [0,1]){
+    words.push(r.see(i).current.word);
+    r.send(i,{type:'skip'});
+    r.start();
+  }
+  assert.deepEqual(words.sort(),expectedWords.sort());
+  for(const i of [0,1]){r.send(i,stroke);r.send(i,{type:'submit'});}
+  r.start();
+  const items=r.see(0).current.items;
+  r.wait(20000);
+  assert.deepEqual(r.see(1).current.options.sort(),filter.things.map(i=>c.things[i]).sort());
+  for(const i of [0,1])r.send(i,{type:'memory',answers:items});
+  r.start();
+  for(const i of [0,1])for(let j=0;j<3;j++)r.send(i,{type:'shoot',angle:0});
+  r.start();
+  const row=r.see(1).current;
+  const selected=catalog().cases[1];
+  assert.equal(row.story,selected.story);
+  assert.deepEqual(row.questions,filter.cases[0].questions.map(i=>selected.questions[i]));
+  r.reject(1,{type:'alibi',answers:[0,0,0,0,0,0]});
+  r.send(0,{type:'alibi',answers:[0,0,0,0]});
+  r.send(1,{type:'alibi',answers:[0,1,1,1]});
+  assert.deepEqual(r.see(0).history.at(-1).delta,[11,11]);
+});
+
+test('legacy lobbies require new offers, old games retain their six existing lots',()=>{
+  const r=session();
+  delete r.game.submissions;
+  delete r.game.lotCount;
+  delete r.game.review;
+  r.game.ready=[true,false];
+  assert.deepEqual(r.see(0).ready,[false,false]);
+  assert.equal(r.see(1).lotCount,10);
+  r.send(1,entry(1));
+  assert.equal(r.game.phase,'lobby');
+  assert.deepEqual(r.see(0).ready,[false,true]);
+  r.send(0,entry(0));
+  assert.equal(r.game.lotCount,10);
+
+  const legacy=session();
+  legacy.game={phase:'result',stage:4,round:0,ready:[false,false],coins:[20,30],startAt:42,history:[],current:null};
+  for(const title of ['点菜特权','专属摄影师','睡前电台','童年返场','回到那一天','神秘约会日']) {
+    legacy.start();
+    assert.equal(legacy.see(0).lotCount,6);
+    assert.equal(legacy.see(0).current.lot.name,title);
+    legacy.send(0,{type:'bid',amount:0});
+    legacy.send(1,{type:'bid',amount:1});
+    assert.equal(legacy.see(0).history.at(-1).lotCount,6);
+  }
+  legacy.start();
+  assert.equal(legacy.game.phase,'end');
+  assert.deepEqual(legacy.game.coins,[20,24]);
 });

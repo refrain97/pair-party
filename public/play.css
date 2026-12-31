@@ -133,6 +133,8 @@
 }
 .pg-lot-art{flex:none;padding:5px 8px 5px 4px;border-right:1.5px dashed var(--ink)}
 .pg-lot-art svg{display:block}
+.pg-lot-detail{min-width:0;overflow-wrap:anywhere}
+.pg-fulfil{display:flex;align-items:center;justify-content:center;gap:6px;font-weight:800;font-size:14px;text-align:center;padding:0 0 13px}
 .pg-lot small{font-size:11px;letter-spacing:.08em;font-weight:900;line-height:1.2;color:#664122}
 .pg-lot h3{margin:5px 0}
 .pg-lot p{font-size:14px;line-height:1.55}

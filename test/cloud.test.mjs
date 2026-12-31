@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createRoomApi } from '../backend.mjs'
+import { createRoomApi, createQuickApi } from '../backend.mjs'
+import { createHash } from 'node:crypto'
 
 const env = {
   PAIR_CODE: 'A'.repeat(20), PAIR_HOST: 'H'.repeat(32),
@@ -10,6 +11,8 @@ const owner = { code: env.PAIR_CODE, side: 0, name: '橘子', device: '1'.repeat
 const guest = { code: env.PAIR_CODE, side: 1, name: '苹果', device: '2'.repeat(32) }
 const host = { ...owner, hostKey: env.PAIR_HOST }
 const phone = { ...guest, name: '新来宾', device: '3'.repeat(32) }
+const lots = side => Array.from({length:5},(_,n)=>({name:(side?'苹果':'橘子')+'的心愿'+(n+1),desc:n?'约会时兑现':''}))
+const review = {words:[0,1],things:Array.from({length:16},(_,i)=>i),cases:[{index:0,questions:[1,4]}]}
 
 function fixture() {
   let clock = 1000000, value, version = 0, reads = 0, conflicts = 0, conditionalReads = 0
@@ -96,6 +99,7 @@ function fixture() {
 
 function action(who, game, body, id = Math.random().toString(36)) {
   const { startAt, phase, stage, round } = game
+  if (phase === 'lobby' && body.type === 'ready') body = {lots:lots(who.side), ...body}
   return { ...who, op: 'action', id, startAt, action: { phase, stage, round, ...body } }
 }
 
@@ -166,6 +170,43 @@ test('pending expiry changes owner revision and stale IDs do not authorize the n
   await send({ ...owner, op:'approve', requestId:a.pending.requestId },409)
 })
 
+test('lot credentials and pending devices stay out of the lobby; approved replacements recover only their own drafts', async () => {
+  const { send, join, state } = fixture()
+  const { game } = await join()
+  for (const [key,text] of [
+    ['name',env.PAIR_CODE.toLowerCase()],['desc',env.PAIR_CODE.match(/.{5}/g).join('-')],
+    ['desc',env.PAIR_HOST],['desc',guest.device],['desc',['github','pat','example_only'].join('_')]
+  ]) {
+    const rows = lots(1)
+    rows[0][key]=text
+    await send(action(guest, game, {type:'ready',lots:rows}),400)
+    assert.deepEqual(state().game.ready,[false,false])
+  }
+  await send(action(guest,game,{type:'ready',review}),409)
+  const prepared = await send(action(guest,game,{type:'ready'}))
+  assert.deepEqual(prepared.game.ownLots,lots(1))
+  assert.ok(!JSON.stringify(await send({...owner,op:'sync'})).includes('苹果的心愿'))
+  const wait = await send({...phone,op:'join'})
+  assert.ok(!wait.accepted && !wait.game)
+  await send(action(phone,game,{type:'unready'}),403)
+  const hostView = await send({...owner,op:'approve',requestId:state().pending.requestId})
+  assert.equal(hostView.game.ownLots,null)
+  assert.ok(!JSON.stringify(hostView).includes('苹果的心愿'))
+  await send({...guest,op:'sync'},403)
+  const resumed=await send({...phone,op:'sync'})
+  assert.deepEqual(resumed.game.ownLots,lots(1))
+  const withdrawn=await send(action(phone,game,{type:'unready'}))
+  assert.equal(withdrawn.game.ownLots,null)
+  await send(action(owner,game,{type:'ready',review}))
+  const next=await send({...phone,op:'sync'})
+  assert.equal(next.game.review,undefined)
+  assert.ok(!JSON.stringify(next).includes('橘子的心愿'))
+  const started=await send(action(phone,game,{type:'ready'}))
+  assert.equal(started.game.lotCount,10)
+  assert.ok(!JSON.stringify(started).includes('的心愿'))
+  await send(action(owner,game,{type:'unready'}),409)
+})
+
 test('CAS handles simultaneous first joins and moves across function instances without lost writes', async () => {
   const { send, client, state, stats } = fixture()
   const other = client()
@@ -189,10 +230,13 @@ test('CAS handles simultaneous first joins and moves across function instances w
   assert.equal(stats().version, 6)
 })
 
-async function finish({send, tick, stats}, current) {
-  const step = async (who, body) => current = await send(action(who,current.game,body))
+async function finish({send, tick, stats, quick}, current) {
+  const step = async (who, body) => {
+    tick(150)
+    current = await send(action(who,current.game,body))
+  }
   const ready = async () => {
-    await step(owner,{type:'ready'})
+    await step(owner,current.game.phase==='lobby'?{type:'ready',review}:{type:'ready'})
     await step(guest,{type:'ready'})
   }
   const startAt = current.game.startAt
@@ -221,16 +265,23 @@ async function finish({send, tick, stats}, current) {
   await ready()
   for (const who of [owner,guest]) for (const angle of [0,90,180]) await step(who,{type:'shoot',angle})
   await ready()
-  for (const who of [owner,guest]) await step(who,{type:'alibi',answers:[0,1,2,3,2,1]})
-  for(let i=0;i<6;i++){
+  assert.equal(current.game.current.questions.length,2)
+  for (const who of [owner,guest]) await step(who,{type:'alibi',answers:[0,1]})
+  for(let i=0;i<10;i++){
     await ready()
     await step(owner,{type:'bid',amount:3})
     assert.equal((await send({...guest,op:'sync'})).game.current.bid,null)
+    if (!quick) {
+      const archived=await send({...reader,startAt})
+      assert.equal(archived.game.lotCount,10)
+      assert.equal(archived.game.history.length,6+i)
+      assert.ok(!JSON.stringify(archived).includes(current.game.current.lot.name))
+    }
     await step(guest,{type:'bid',amount:1})
   }
   await ready()
   assert.equal(current.game.phase,'end')
-  assert.equal(current.game.history.length,12)
+  assert.equal(current.game.history.length,16)
   await send({...restart,...guest},403)
   return { restart, end: current.game.endedAt }
 }
@@ -279,6 +330,7 @@ test('archive reads are non-invasive, require a seat or host key and never revea
   assert.equal(details.game.history[0].guesses[0].text, '猜不到')
   assert.ok(!('current' in details.game))
   assert.ok(!JSON.stringify(details).includes('还未揭晓'))
+  assert.ok(!JSON.stringify(details).includes('的心愿'))
   assert.deepEqual(state(), before)
   assert.equal(archives.size, 0)
   await send({ ...reader, op:'sync' },403)
@@ -326,7 +378,10 @@ test('private archive write precedes restart, survives CAS retries and indexes a
   assert.deepEqual(state().entries,[secondEntry, firstEntry])
   assert.equal(archives.size, 2)
   assert.deepEqual(await other(reader), {entries:[secondEntry, firstEntry]})
-  assert.equal((await other({...reader, startAt:secondEntry.startAt})).game.history.length, 12)
+  const stored=await other({...reader, startAt:secondEntry.startAt})
+  assert.equal(stored.game.history.length,16)
+  assert.equal(stored.game.history[5].questions.length,2)
+  for(const side of [0,1]) assert.equal(stored.game.history.filter(row=>row.lot?.author===side).length,5)
   const guestRead = {...guest, op:'archive', startAt}
   assert.deepEqual(await other(guestRead), snapshot)
   await send({...phone, op:'join'})
@@ -336,4 +391,149 @@ test('private archive write precedes restart, survives CAS retries and indexes a
   assert.deepEqual(await other({...phone, op:'archive', startAt}),snapshot)
   archives.clear()
   await other({...reader,startAt},503)
+})
+
+const tempCode = 'PT' + 'Y'.repeat(18)
+const pageOrigin = 'https://refrain97.github.io'
+function quickFixture() {
+  let clock = 1000000, writes = 0, reads = 0, conditionalReads = 0, conflicts = 0
+  const slots = new Map()
+  class BlobPreconditionFailedError extends Error {}
+  class BlobServiceRateLimited extends Error {}
+  const blob = {
+    BlobPreconditionFailedError, BlobServiceRateLimited,
+    async get(path, opts) {
+      assert.match(path,/^pair-party\/quick\/v1\/slot-(?:[0-9]|1[0-9]|2[0-3])\.json$/)
+      assert.equal(opts.access,'private')
+      assert.equal(opts.useCache,false)
+      reads++
+      const slot = slots.get(path)
+      if (!slot) return null
+      if (slot.tag === opts.ifNoneMatch) {
+        conditionalReads++
+        return { statusCode:304, stream:null, blob:{etag:slot.tag} }
+      }
+      return { statusCode:200, stream:new Response(slot.text).body, blob:{etag:'W/'+slot.tag} }
+    },
+    async put(path, text, opts) {
+      assert.equal(opts.access,'private')
+      assert.equal(opts.ttlDays,1)
+      assert.equal(opts.addRandomSuffix,false)
+      const slot = slots.get(path)
+      if (slot && !opts.allowOverwrite) {
+        conflicts++
+        throw new Error('already exists')
+      }
+      if (opts.ifMatch !== slot?.tag) {
+        conflicts++
+        throw new BlobPreconditionFailedError()
+      }
+      assert.ok(!text.includes(tempCode) && !text.includes(owner.device) && !text.includes(guest.device))
+      assert.ok(!JSON.parse(text).entries)
+      const tag = '"q'+(++writes)+'"'
+      slots.set(path,{tag,text})
+      return {etag:tag}
+    }
+  }
+  function client(code=tempCode) {
+    const api = createQuickApi(blob,env,()=>clock)
+    return async (request, expected=200, origin=pageOrigin) => {
+      const body = { ...request, code }
+      const req = { method:'POST', headers:{'content-type':'application/json',host:'www.example',origin}, body }
+      let reply
+      const res = {setHeader(){},end(text){reply=JSON.parse(text)}}
+      await api(req,res)
+      assert.equal(res.statusCode,expected,request.op+' '+(reply.error||'unexpected success'))
+      assert.ok(!JSON.stringify(reply).includes(code))
+      return reply
+    }
+  }
+  return {send:client(),client,slots,quick:true,tick:ms=>clock+=ms,
+    stats:()=>({reads,writes,conditionalReads,conflicts})}
+}
+
+test('quick rooms prohibit room keys, stranger admission, archive access and owner reassignment',async()=>{
+  const {send,client,slots,stats,tick}=quickFixture()
+  await send({...owner,op:'join'},403,'https://not-allowed.example')
+  await send({...owner,op:'join'},403,null)
+  await send({...host,op:'join'},403)
+  await client(env.PAIR_CODE)({...owner,op:'join'},400)
+  await client('PT'+'1'.repeat(18))({...owner,op:'join'},400)
+  await send({...guest,op:'archive'},403)
+  assert.equal(stats().reads,0)
+  await send({...guest,op:'join'},404)
+  assert.equal(slots.size,0)
+  const initial=await send({...owner,op:'join'})
+  assert.equal(initial.expiresAt,initial.serverTime+86400000)
+  assert.ok(initial.accepted)
+  await client()({...owner,device:phone.device,op:'join'},403)
+  await send({...owner,op:'archive'},403)
+  await send({...owner,op:'join'})
+  assert.equal(stats().writes,1)
+  const waiting=await send({...guest,op:'join'})
+  assert.ok(!waiting.accepted&&!waiting.game)
+  await send(action(guest,initial.game,{type:'ready'}),403)
+  const snap=await send({...owner,op:'sync'})
+  tick(60000)
+  await send({...owner,op:'approve',requestId:snap.pending.requestId})
+  assert.equal((await send({...guest,op:'sync'})).expiresAt,initial.expiresAt)
+  tick(86400000-60000)
+  await send({...owner,op:'sync'},404)
+  await send({...guest,op:'join'},404)
+  assert.equal(slots.size,1)
+})
+
+test('quick rooms play 16 rounds with the same protocol, then restart without private archives',async()=>{
+  const api=quickFixture()
+  const {send,slots}=api
+  const initial=await send({...owner,op:'join'})
+  await send({...guest,op:'join'})
+  const snap=await send({...owner,op:'sync'})
+  const accepted=await send({...owner,op:'approve',requestId:snap.pending.requestId})
+  const {restart}=await finish(api,accepted)
+  const next=await send(restart)
+  assert.equal(next.expiresAt,initial.expiresAt)
+  assert.equal(next.game.phase,'lobby')
+  assert.deepEqual(next.game.history,[])
+  assert.equal(slots.size,1)
+  assert.ok(![...slots.values()][0].text.includes('的心愿'))
+})
+
+test('quick slot contention probes no more than three slots, preserves private rooms, and safely recycles expired slots',async()=>{
+  const {client,slots,tick,stats}=quickFixture()
+  const codes=[]
+  // Pick four valid codes with identical three candidate slots.
+  for(let i=0; i<4096 && codes.length<4; i++){
+    const code='P2'+'W'.repeat(15)+String.fromCharCode(65+i%26,65+Math.floor(i/26)%26,65+Math.floor(i/676))
+    const bytes=createHash('sha256').update('quick/v1/'+code).digest()
+    if(bytes[0]%24===0 && bytes[1]%8===0) codes.push(code)
+  }
+  assert.equal(codes.length,4)
+  const users=codes.map((_,i)=>({...owner,name:'房主'+i,op:'join'}))
+  const clients=codes.map(code=>client(code))
+  await Promise.all([clients[0](users[0]),clients[1](users[1])])
+  assert.ok(stats().conflicts>0)
+  await clients[2](users[2])
+  const before=stats()
+  await clients[3](users[3],429)
+  assert.equal(stats().reads-before.reads,3)
+  assert.equal(slots.size,3)
+  for(let i=0;i<3;i++) {
+    const result=await clients[i]({...owner,op:'sync'})
+    assert.equal(result.names[0],users[i].name)
+  }
+  tick(86400001)
+  const recycled=await clients[3](users[3])
+  assert.equal(recycled.names[0],users[3].name)
+  assert.equal(slots.size,3)
+  for(let i=0;i<3;i++) await clients[i]({...owner,op:'sync'},404)
+})
+
+test('warm quick-room join rate limit does not turn retries into persistent writes',async()=>{
+  const {send,stats,tick}=quickFixture()
+  for(let i=0;i<12;i++) await send({...owner,op:'join'})
+  await send({...owner,op:'join'},429)
+  tick(5000)
+  await send({...owner,op:'join'})
+  assert.equal(stats().writes,1)
 })
