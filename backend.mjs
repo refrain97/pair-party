@@ -4,7 +4,8 @@ import { act, newGame, view } from './engine.mjs'
 import { archiveOnly } from './public/backup.js'
 
 const MAX_BODY = 32768
-const CONFIG_BODY = 150000
+const QUICK_CONFIG_BODY = 150000
+const PRIVATE_CONFIG_BODY = 360000
 const REQUEST_LIFE = 5 * 60 * 1000
 const digest = value => createHash('sha256').update(value).digest('base64url')
 const matches = (value, secret) => typeof value === 'string' &&
@@ -17,18 +18,18 @@ function requireThat(ok, status, text) {
   if (!ok) throw new Problem(status, text)
 }
 
-function readBody(req) {
+function readBody(req, configLimit) {
   requireThat(/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || ''),
     415, '请用 JSON 发送请求')
   const declared = Number(req.headers['content-length']) || 0
-  requireThat(declared <= CONFIG_BODY, 413, '本次操作太大')
+  requireThat(declared <= configLimit, 413, '本次操作太大')
   let size = declared
   try {
     const input = req.body
     const text = Buffer.isBuffer(input) ? input.toString() :
       typeof input === 'string' ? input : JSON.stringify(input)
     size = Math.max(declared, Buffer.byteLength(text))
-    requireThat(size <= CONFIG_BODY, 413, '本次操作太大')
+    requireThat(size <= configLimit, 413, '本次操作太大')
     const b = JSON.parse(text)
     requireThat(b && typeof b === 'object' && !Array.isArray(b), 400, '请求格式错误')
     requireThat(size <= MAX_BODY || (b.op === 'action' && b.action?.type === 'configure' && b.side === 0),
@@ -57,6 +58,11 @@ function ensureArchivable(text, secrets) {
     !secrets.some(secret => compact.includes(secret.toUpperCase())),
     400, '请不要把邀请码或密钥填在昵称、题库、拍品和猜词里')
 }
+function validPhotos(photos) {
+  return Array.isArray(photos) && photos.length <= 40 &&
+    photos.every(p => typeof p === 'string' && p.length <= 7200 &&
+      /^data:image\/jpeg;base64,[a-zA-Z0-9+/]+={0,2}$/.test(p))
+}
 function checkReview(review, secrets) {
   if (Array.isArray(review?.customWords)) {
     for (const item of review.customWords) {
@@ -65,11 +71,16 @@ function checkReview(review, secrets) {
     }
   }
   if (review?.photos !== undefined) {
-    requireThat(Array.isArray(review.photos) && review.photos.length <= 16 &&
-      review.photos.every(p => typeof p === 'string' && p.length <= 7200 &&
-        /^data:image\/jpeg;base64,[a-zA-Z0-9+/]+={0,2}$/.test(p)),
-      400, '请最多选择 16 张压缩后的 JPEG 照片')
+    requireThat(validPhotos(review.photos), 400, '请最多选择 40 张压缩后的 JPEG 照片')
   }
+}
+function quickLimits(review) {
+  if (!review) return
+  const empty = list => list === undefined || (Array.isArray(list) && !list.length)
+  requireThat(empty(review.photos), 403, '临时房不能使用私人照片')
+  requireThat(empty(review.blindTopics), 403, '临时房不提供主题盲画')
+  requireThat(!(review.rules?.rounds?.[1] > 3), 403, '临时房的盲画最多 3 轮')
+  requireThat(!(review.rules?.memorySize > 12), 403, '临时房每轮最多记忆 12 张卡')
 }
 function revealed(room) {
   return archiveOnly({ game: room.game, names: room.members.map(member => member.name) })
@@ -261,7 +272,7 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
       const room = (await load(cached))?.room
       requireThat(room?.members[0]?.device === request.device, 403, '请先用房主身份登录这台设备')
       const result = await blob.album?.()
-      requireThat(Array.isArray(result?.photos), 503, '私人相册暂时不可用')
+      requireThat(validPhotos(result?.photos), 503, '私人相册暂时不可用')
       return { photos: result.photos }
     }
     if (op === 'sync') {
@@ -468,7 +479,7 @@ function httpApi(blob, env, execute, clock, dedicated) {
       if (req.method === 'OPTIONS') return reply(204)
       res.setHeader('Allow', 'POST, OPTIONS')
       requireThat(req.method === 'POST', 405, '请使用 POST')
-      const body = readBody(req)
+      const body = readBody(req, dedicated ? PRIVATE_CONFIG_BODY : QUICK_CONFIG_BODY)
       const code = dedicated ? dedicated.code : body.code
       if (dedicated) {
         requireThat(/^[A-Z0-9]{20}$/.test(code || '') && isKey(dedicated.hostKey), 503, '房间尚未配置')
@@ -478,9 +489,7 @@ function httpApi(blob, env, execute, clock, dedicated) {
           400, '请核对临时房邀请码')
         requireThat(!body.hostKey, 403, '临时房不需要房主密钥')
         requireThat(body.op !== 'album', 403, '临时房不提供相册')
-        const photos = body.action?.review?.photos
-        requireThat(photos === undefined || (Array.isArray(photos) && !photos.length),
-          403, '临时房不能使用私人照片')
+        quickLimits(body.action?.review)
       }
       requireThat((body.side === 0 || body.side === 1) && isKey(body.device), 400, '设备标识或座位无效')
       requireThat(['join','sync','approve','action','restart','archive','album'].includes(body.op), 400, '无法识别的操作')

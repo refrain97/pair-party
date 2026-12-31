@@ -390,7 +390,8 @@ test('v3 keeps legacy indices, adds twelve cases and separates illustrations fro
   }
   assert.equal(things[60],'⛵');
   assert.deepEqual([things[61],things[84],things[85],things[100]],['xj01','xj24','pic01','pic16']);
-  assert.equal(things.length,101);
+  assert.deepEqual(things.slice(85),range(40).map(i=>'pic'+String(i+1).padStart(2,'0')));
+  assert.equal(things.length,125);
   const legacy=session();
   legacy.reject(0,{...entry(0),review:{...chosen(),things:[...range(15),61]}});
   legacy.send(0,{...entry(0),review:{...chosen(),things:range(things.length)}});
@@ -511,6 +512,121 @@ function tinyJPEG(level) {
   ]).toString('base64');
 }
 
+test('blind drawing uses shared themes from a private selection, without revealing the queue',()=>{
+  const {blindTopics}=catalog();
+  assert.deepEqual(blindTopics,['对方的肖像','骑马的我们','狐狸偷吃西瓜','雪山下的毡房','坐热气球的小羊',
+    '第一次约会','湖边的日落','雨中共撑一把伞','猫咪在投篮','十年后的家','月球上的婚礼']);
+  const r=session();
+  const p={...preset([0,2,0,0,0,0]),blindTopics:[2,10,0,4]};
+  for(const bad of [null,[],[2],[0,0],[0,11],[0,-1],[0,1.5],[0,'1'],'12']) {
+    assert.throws(()=>checkPlan({...p,blindTopics:bad}));
+    r.reject(0,configure({...p,blindTopics:bad}));
+  }
+  r.reject(0,configure({...preset([0,12,0,0,0,0]),blindTopics:range(11)}));
+  r.reject(0,configure(preset([0,4,0,0,0,0])));
+  r.reject(1,configure(p));
+  r.send(0,configure(p));
+  p.blindTopics.length=0;
+  assert.deepEqual(r.see(0).review.blindTopics,[2,10,0,4]);
+  assert.equal(r.see(1).review,undefined);
+  assert.ok(!('blindTopics' in r.see(0).rules));
+  for(const i of [1,0]) r.send(i,{type:'ready',lots:[]});
+  for(const round of [0,1]) {
+    const topic=r.see(0).current.blindTopic;
+    assert.equal(topic,r.see(1).current.blindTopic);
+    if(!round)assert.equal(topic,blindTopics[0]);
+    else assert.ok([2,10,4].some(i=>blindTopics[i]===topic));
+    for(const side of [0,1]) {
+      const v=r.see(side);
+      assert.ok(!('blindQueue' in v || 'review' in v || 'blindTopics' in v.rules));
+      if(!round)for(const i of [2,10,4])assert.ok(!JSON.stringify(v).includes(blindTopics[i]));
+      assert.deepEqual(v.current.strokes,[]);
+      r.send(side,stroke);
+      r.send(side,{type:'submit'});
+    }
+    for(const side of [0,1])assert.equal(r.see(side).history.at(-1).blindTopic,topic);
+    r.start();
+  }
+  assert.equal(r.game.phase,'end');
+  assert.deepEqual(r.game.coins,[30,30]);
+  const one=configured({...preset([0,1,0,0,0,0]),blindTopics:[10]});
+  assert.equal(one.see(0).current.blindTopic,blindTopics[10]);
+  assert.equal(checkPlan({...preset([0,0,1,0,0,0]),blindTopics:[]}),true);
+});
+
+test('blind drawing without a selected theme retains three portrait rounds and its old record format',()=>{
+  const r=configured(preset([0,3,0,0,0,0]));
+  for(let round=0;round<3;round++) {
+    for(const i of [0,1]) {
+      assert.ok(!('blindTopic' in r.see(i).current));
+      r.send(i,stroke); r.send(i,{type:'submit'});
+    }
+    assert.ok(!('blindTopic' in r.see(0).history.at(-1)));
+    r.start();
+  }
+  assert.equal(r.game.phase,'end');
+});
+
+test('16 out of 32 with 40 photos gives all 40 a turn before reuse, counting targets only',()=>{
+  const p=preset([0,0,5,0,0,0]);
+  p.photos=range(40).map(i=>tinyJPEG(i+1));
+  p.things=range(40).map(i=>85+i);
+  p.rules.memorySize=16;
+  for(const invalid of [
+    {...p,photos:[...p.photos,tinyJPEG(41)]}, {...p,photos:p.photos.slice(0,-1)},
+    {...p,things:p.things.slice(0,31)}, {...p,things:[...p.things,125]},
+    {...p,rules:{...p.rules,memorySize:18}}
+  ])assert.throws(()=>checkPlan(invalid));
+  const r=configured(p);
+  assert.deepEqual(r.see(1).photos,p.photos);
+  const allowed=new Set(catalog().things.slice(85));
+  const counts=new Map();
+  let last=[];
+  for(let round=0;round<5;round++) {
+    const {items}=r.see(0).current;
+    assert.deepEqual(items,r.see(1).current.items);
+    assert.equal(items.length,16);
+    assert.equal(new Set(items).size,16);
+    assert.equal(items.filter(x=>!counts.has(x)).length,[16,16,8,0,0][round]);
+    assert.ok(items.every(x=>!last.includes(x)));
+    for(const id of items)counts.set(id,(counts.get(id)??0)+1);
+    last=items;
+    r.wait(20000);
+    const {options}=r.see(1).current;
+    assert.equal(options.length,32);
+    assert.equal(new Set(options).size,32);
+    assert.ok(items.every(id=>options.includes(id)));
+    assert.ok(options.every(id=>allowed.has(id)));
+    assert.equal(r.see(0).current.items,undefined);
+    r.reject(0,{type:'memory',answers:items.slice(1)});
+    for(const i of [0,1])r.send(i,{type:'memory',answers:items});
+    assert.deepEqual(r.game.history.at(-1).delta,[36,36]);
+    r.start();
+  }
+  assert.equal(r.game.phase,'end');
+  assert.equal(counts.size,40);
+  assert.ok([...counts.values()].every(count=>count===2));
+  assert.ok(!JSON.stringify(r.game.history).includes('base64'));
+});
+
+test('14 targets support a mixed deck with 28 choices, prioritizing previously unused photos',()=>{
+  const p=preset([0,0,2,0,0,0]);
+  p.rules.memorySize=14;
+  p.photos=range(14).map(i=>tinyJPEG(i+1));
+  p.things=[...range(14),...range(14).map(i=>85+i)];
+  assert.throws(()=>checkPlan({...p,things:p.things.slice(1)}));
+  const r=configured(p);
+  const first=r.see(1).current.items;
+  r.wait(20000);
+  const options=r.see(0).current.options;
+  assert.equal(options.length,28);
+  for(const i of [0,1])r.send(i,{type:'memory',answers:first});
+  r.start();
+  const next=r.see(1).current.items;
+  assert.equal(next.length,14);
+  for(const id of options.filter(x=>x.startsWith('pic') && !first.includes(x)))assert.ok(next.includes(id));
+});
+
 test('v3 private photos require opt-in, compact to consecutive ids, update version and never enter history',()=>{
   const r=session();
   const p=preset([0,0,1,0,0,0]);
@@ -589,21 +705,23 @@ test('v3 reserve is secret, only the buyer can win, including on ties, and pays 
   assert.deepEqual(r.game.coins,[0,0]);
 });
 
-test('v3 maximum schedule fits per-drawing budgets, alternates and never repeats a case',()=>{
-  const p=preset([20,3,5,3,12,10]);
-  Object.assign(p.rules,{shots:10,memorySize:12,memorySeconds:30});
+for(const [portraits,memorySize,points,strokes,total,earned] of [[3,12,2000,43,53,928],[11,16,1238,26,61,1088]]) {
+test('maximum schedule with '+portraits+' blind rounds fits drawing budgets and avoids repeated themes and cases',()=>{
+  const p=preset([20,portraits,5,3,12,10]);
+  if(portraits===11)p.blindTopics=range(11);
+  Object.assign(p.rules,{shots:10,memorySize,memorySeconds:30});
   const r=configured(p);
-  assert.equal(r.game.rules.maxPoints,2000);
-  assert.equal(r.game.rules.maxStrokes,43);
-  for(let i=0;i<43;i++)r.send(0,stroke);
+  assert.equal(r.game.rules.maxPoints,points);
+  assert.equal(r.game.rules.maxStrokes,strokes);
+  for(let i=0;i<strokes;i++)r.send(0,stroke);
   r.reject(0,stroke);
   r.send(0,{type:'clear'});
   const heavy={...stroke,stroke:{...stroke.stroke,points:Array(600).fill([10,20])}};
-  for(let i=0;i<3;i++)r.send(0,heavy);
+  for(let i=0;i<Math.floor(points/600);i++)r.send(0,heavy);
   r.reject(0,heavy);
   r.send(0,{type:'clear'});
   const cases=new Set();
-  for(let i=0;i<53;i++) {
+  for(let i=0;i<total;i++) {
     const c=r.game.current;
     switch(r.game.stage) {
       case 0: r.send(1-c.drawer,{type:'guess',text:c.word});break;
@@ -611,7 +729,7 @@ test('v3 maximum schedule fits per-drawing budgets, alternates and never repeats
         for(const side of [0,1]){r.send(side,stroke);r.send(side,{type:'submit'});}
         break;
       case 2:
-        assert.equal(c.items.length,12);assert.equal(c.options.length,24);
+        assert.equal(c.items.length,memorySize);assert.equal(c.options.length,2*memorySize);
         r.wait(30000);
         for(const side of [0,1])r.send(side,{type:'memory',answers:c.items});
         break;
@@ -632,8 +750,14 @@ test('v3 maximum schedule fits per-drawing budgets, alternates and never repeats
     assert.equal(row.roundCount,p.rules.rounds[row.stage]);
     r.start();
   }
-  assert.equal(r.game.history.length,53);
+  assert.equal(r.game.history.length,total);
   assert.equal(r.game.phase,'end');
-  assert.deepEqual(r.game.coins,[928,928]);
+  assert.deepEqual(r.game.coins,[earned,earned]);
   assert.equal(cases.size,12);
+  if(p.blindTopics) {
+    const topics=r.game.history.filter(row=>row.stage===1).map(row=>row.blindTopic);
+    assert.equal(topics[0],'对方的肖像');
+    assert.deepEqual(topics.sort(),catalog().blindTopics.sort());
+  }
 });
+}

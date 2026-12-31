@@ -38,7 +38,10 @@ const EMOJI = ('🍒 🥕 🍍 🍋 🍎 🍉 🍓 🥑 🥐 🍩 🥝 🍟 🍕
   '🎁 📷 🎈 ⏰ 🎸 ☂️ 👑 💎 💄 🎧 🕶️ 🧸 🏀 🎲 🛵 🚀 🔑 📚 🧩 💍 🛎️ 🧲 🌵 🌻 🌈 🌙 ⛄ 🚲 ⛵').split(' ');
 const assetIds=(prefix,n)=>Array.from({length:n},(_,i)=>prefix+String(i+1).padStart(2,'0'));
 const PHOTO_START=EMOJI.length+24;
-const THINGS=[...EMOJI,...assetIds('xj',24),...assetIds('pic',16)];
+const PHOTO_LIMIT=40;
+const THINGS=[...EMOJI,...assetIds('xj',24),...assetIds('pic',PHOTO_LIMIT)];
+const BLIND_TOPICS=['对方的肖像','骑马的我们','狐狸偷吃西瓜','雪山下的毡房','坐热气球的小羊','第一次约会',
+  '湖边的日落','雨中共撑一把伞','猫咪在投篮','十年后的家','月球上的婚礼'];
 
 // Four choices per question keep both phone screens compact. Match by index.
 const TITLES=['消失的蛋糕','企鹅登门','借走月亮','十年后的家','草原失物招领','夜市最后一串','比闹钟早一分钟',
@@ -167,7 +170,7 @@ const integer = (n, high) => Number.isInteger(n) && n >= 0 && n <= high;
 export function catalog() {
   return structuredClone({
     words:WORDS.map(({word,hint}) => ({word,hint,aliases:aliases(word)})),
-    things:THINGS, cases:CASES
+    things:THINGS, cases:CASES, blindTopics:BLIND_TOPICS
   });
 }
 
@@ -239,14 +242,14 @@ function submissions(lots,count) {
   });
 }
 
-function rulesFor(input) {
+function rulesFor(input,hasTopics) {
   const rounds=input?.rounds;
   check(Array.isArray(rounds) && rounds.length===6 &&
-    [...rounds].every((n,i)=>integer(n,MAX_ROUNDS[i])) && rounds[5]%2===0,
+    [...rounds].every((n,i)=>integer(n,i===1 && hasTopics ? BLIND_TOPICS.length : MAX_ROUNDS[i])) && rounds[5]%2===0,
     '各关轮数应在可选范围内，拍品总数须为偶数');
   check(rounds.slice(0,5).some(Boolean),'请至少开启一个赚金币的游戏');
   const {memorySize,memorySeconds,shots}=input;
-  check([4,6,8,10,12].includes(memorySize),'记忆橱窗每轮展示 4、6、8、10 或 12 件物品');
+  check([4,6,8,10,12,14,16].includes(memorySize),'记忆橱窗每轮展示 4、6、8、10、12、14 或 16 件物品');
   check([10,15,20,30].includes(memorySeconds),'请选择 10、15、20 或 30 秒记忆时间');
   check(integer(shots,10) && shots>=1,'每轮投篮次数应在 1 到 10 之间');
   const speeds=indices(input.speeds,3,1,'请至少保留一种有效的投篮速度');
@@ -279,8 +282,11 @@ function jpeg(value) {
 }
 
 function plan(input) {
-  const rules=rulesFor(input?.rules);
-  const [draws,,shelves,,mysteries]=rules.rounds;
+  const hasTopics=input?.blindTopics!==undefined;
+  const rules=rulesFor(input?.rules,hasTopics);
+  const [draws,blind,shelves,,mysteries]=rules.rounds;
+  const topics=hasTopics ? indices(input.blindTopics,BLIND_TOPICS.length,blind,
+    '请为盲画选择至少 '+blind+' 个不同的主题') : undefined;
   const words=indices(input.words??[],WORDS.length,0,'请重新勾选有效的画题');
   const additions=input.customWords??[];
   check(Array.isArray(additions) && additions.length<=100,'最多可添加 100 个自定义画题');
@@ -299,8 +305,8 @@ function plan(input) {
   const ids=indices(input.things??(shelves?allPublic:[]),THINGS.length,needed,
     '请为记忆橱窗至少选 '+needed+' 件不同的物品');
   const raw=input.photos??[];
-  check(Array.isArray(raw) && raw.length<=16 && Array.from(raw).every(jpeg),
-    '最多上传 16 张小尺寸 JPEG，每张压缩后不能超过 7200 字符');
+  check(Array.isArray(raw) && raw.length<=PHOTO_LIMIT && Array.from(raw).every(jpeg),
+    '最多上传 '+PHOTO_LIMIT+' 张小尺寸 JPEG，每张压缩后不能超过 7200 字符');
   const photos=[];
   const things=(shelves?ids:[]).map(i=>{
     if(i<PHOTO_START)return i;
@@ -315,7 +321,7 @@ function plan(input) {
   const caseIds=indices(Array.from(choices,c=>c?.index),CASES.length,mysteries,'请选择有效的案件，不可重复');
   const cases=caseIds.map((index,i)=>({index,questions:
     indices(choices[i].questions,CASES[index].questions.length,1,'每个勾选的案件至少保留一道题，且不可重复')}));
-  return {review:{words,customWords,things,cases,rules},photos};
+  return {review:{words,customWords,things,cases,rules,...(hasTopics?{blindTopics:topics}:{})},photos};
 }
 
 export function checkPlan(review) {
@@ -326,8 +332,8 @@ export function checkPlan(review) {
 // Shuffle built-in and custom words together. Only one representative of
 // each synonym family can be drawn. Keep no unused prompt text once started.
 function schedule(g) {
-  const {words,customWords,cases,things}=g.review;
-  const [draws,,shelves,,mysteries]=g.rules.rounds;
+  const {words,customWords,cases,things,blindTopics}=g.review;
+  const [draws,blind,shelves,,mysteries]=g.rules.rounds;
   if(draws) {
     const seen=new Set();
     g.prompts=shuffled([...words.map(i=>WORDS[i]),...customWords]).filter(item=>{
@@ -336,6 +342,11 @@ function schedule(g) {
       seen.add(key);
       return true;
     }).slice(0,draws);
+  }
+  if(blind && blindTopics) {
+    const topics=shuffled(blindTopics.filter(i=>i!==0));
+    if(blindTopics.includes(0))topics.unshift(0);
+    g.blindQueue=topics.slice(0,blind);
   }
   if(mysteries) g.stories=shuffled(cases).slice(0,mysteries);
   if(shelves) g.things=things;
@@ -397,6 +408,25 @@ export function newGame(now=Date.now()) {
     history:[], current:null,lotCount:10,submissions:[null,null],review:null,version:3,rules:null,configured:false};
 }
 
+function memoryDraw(g,pool,size) {
+  const deck=shuffled(pool);
+  if(!g.photos?.length || !g.round) {
+    const options=deck.slice(0,size*2);
+    return {options,items:shuffled(options).slice(0,size)};
+  }
+  // Count targets only. A photo used as a distractor is still new to memorize.
+  const shown=new Map();
+  for(const row of g.history) {
+    if(row.stage===2) for(const id of row.items)shown.set(id,(shown.get(id)??0)+1);
+  }
+  const last=new Set(g.history.at(-1).items);
+  const weight=id=>id.startsWith('pic') ? shown.get(id)??0 : 1;
+  const items=[...deck].sort((a,b)=>weight(a)-weight(b)||last.has(a)-last.has(b)).slice(0,size);
+  // Independently shuffle both lists to avoid revealing priorities or answers.
+  const extras=deck.filter(id=>!items.includes(id)).slice(0,size);
+  return {options:shuffled([...items,...extras]),items:shuffled(items)};
+}
+
 function begin(g, now) {
   const rounds=g.rules?.rounds;
   if (g.phase === 'result') {
@@ -427,13 +457,19 @@ function begin(g, now) {
       Object.assign(c, words[Math.floor(Math.random()*words.length)], {drawer:g.round, strokes:[], guesses:[]});
       break;
     }
-    case 1: c.strokes = [[],[]]; break;
+    case 1:
+      c.strokes = [[],[]];
+      if(g.blindQueue?.length) {
+        c.blindTopic=BLIND_TOPICS[g.blindQueue.shift()];
+        if(!g.blindQueue.length)delete g.blindQueue;
+      }
+      break;
     case 2: {
       const size=g.rules?.memorySize??8;
       const ms=g.rules?g.rules.memorySeconds*1000:CLOCK;
       const choices=g.things??g.review?.things?.filter(i=>i<EMOJI.length);
-      const options=shuffled(choices ? choices.map(i=>THINGS[i]) : EMOJI).slice(0,2*size);
-      Object.assign(c,{items:shuffled(options).slice(0,size),options,revealUntil:now+ms,answers:[null,null]});
+      const pool=choices ? choices.map(i=>THINGS[i]) : EMOJI;
+      Object.assign(c,memoryDraw(g,pool,size),{revealUntil:now+ms,answers:[null,null]});
       if(rounds && g.round+1===rounds[2])delete g.things;
       break;
     }
@@ -519,7 +555,7 @@ function drawing(g, side, a, now) {
 function portrait(g, side, a, now) {
   const c = g.current;
   if (a.type !== 'submit') return paint(c.strokes[side],a,now,g.rules);
-  check(c.strokes[side].length > 0, '先为对方画上一笔吧');
+  check(c.strokes[side].length > 0, c.blindTopic?'先画上一笔吧':'先为对方画上一笔吧');
   if (lock(c,side,now)) finish(g,now,pair(15));
 }
 
@@ -647,7 +683,10 @@ export function view(game, side, now=Date.now()) {
       Object.assign(current, {drawer:c.drawer,hint:c.hint,strokes:c.strokes,guesses:c.guesses});
       if (side === c.drawer) current.word = c.word;
       break;
-    case 1: current.strokes = c.strokes[side]; break;
+    case 1:
+      current.strokes = c.strokes[side];
+      if(c.blindTopic) current.blindTopic=c.blindTopic;
+      break;
     case 2:
       current.revealUntil = c.revealUntil;
       current.answers = c.answers[side];

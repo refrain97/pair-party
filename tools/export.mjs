@@ -119,11 +119,13 @@ async function githubSource() {
 
 const labels=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会'];
 const pair=[0,1];
-const fileFor=(row,i)=>labels[row.stage]+'-'+
+const fileFor=(row,i)=>(row.blindTopic?'主题盲画':labels[row.stage])+'-'+
   (row.version===3?'第'+String(row.round+1).padStart(2,'0')+'轮-':'')+(i+1)+'.svg';
 const speeds=['慢速','常速','快速'];
 function notes({names,game}) {
   const {history,coins}=game;
+  const titles=[...labels];
+  if(history.some(r=>r.blindTopic)) titles[1]='主题盲画';
   const start=history[0].startedAt;
   const time=at=>{
     const tenths=Math.max(0,Math.round((at-start)/100));
@@ -139,12 +141,12 @@ function notes({names,game}) {
     '时间从第一轮开始计算，包含等候时间。画面请用同目录 SVG，逐笔坐标和原始毫秒时间见对局记录。'];
   if(game.rules) {
     const {rounds,memorySize,memorySeconds,shots}=game.rules;
-    rows.push('本局设置　'+rounds.flatMap((n,i)=>n?[labels[i]+' '+n+' 轮']:[]).join('　'));
+    rows.push('本局设置　'+rounds.flatMap((n,i)=>n?[titles[i]+' '+n+' 轮']:[]).join('　'));
     if(rounds[2]) rows.push('每轮记忆 '+memorySize+' 件物品，用时 '+memorySeconds+' 秒。私人照片仅记录编号。');
     if(rounds[3]) rows.push('每人每轮投篮 '+shots+' 球。');
   }
   for(const r of history) {
-    const caption=labels[r.stage]+(r.roundCount>1||[0,5].includes(r.stage)?' · 第 '+(r.round+1)+' 轮':'');
+    const caption=titles[r.stage]+(r.roundCount>1||[0,5].includes(r.stage)?' · 第 '+(r.round+1)+' 轮':'');
     rows.push('',time(r.startedAt)+' — '+time(r.endedAt)+'　'+caption);
     switch(r.stage) {
       case 0:
@@ -154,7 +156,8 @@ function notes({names,game}) {
         for(const g of r.guesses)rows.push('　'+time(g.at)+'　「'+line(g.text)+'」');
         break;
       case 1:
-        for(const i of pair)rows.push(namesLine[i]+' 画的 '+namesLine[1-i]+'　'+fileFor(r,i)+'　共 '+r.strokes[i].length+' 笔');
+        for(const i of pair)rows.push(namesLine[i]+' 画的 '+(r.blindTopic?'「'+line(r.blindTopic)+'」':namesLine[1-i])+
+          '　'+fileFor(r,i)+'　共 '+r.strokes[i].length+' 笔');
         break;
       case 2:
         rows.push('橱窗中的 '+r.items.length+' 件物品　'+r.items.map(tileName).join(' '));

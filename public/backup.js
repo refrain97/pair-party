@@ -27,7 +27,14 @@ function list(values, max, convert, min=max) {
 }
 const pair = (values, convert) => list(values,2,convert);
 const index = x=>num(x,1);
-const coin = x=>num(x,999);
+function coinLimit(rules) {
+  if(!rules) return 999;
+  const [draws,blind,shelves,courts,cases]=rules.rounds;
+  const bestShot=[3,5,8][Math.max(...rules.speeds)];
+  // A player can spend every coin on a single lot. Preserve the old ceiling
+  // for previous recordings, but allow a full 61-round game to reach 1088.
+  return Math.max(999,draws*10+blind*15+shelves*(4+2*rules.memorySize)+courts*(5+bestShot*rules.shots)+cases*24);
+}
 const drawing = rows => {
   let n = 0;
   return list(rows,150,s=>{
@@ -51,11 +58,11 @@ const lotText = (value,limit) => {
 // Only settings needed for replay belong in the archive. In particular the
 // host's word list, unused offers, custom photos and keys must stay out.
 function replayRules(input) {
-  const maximum=[20,3,5,3,12,10];
+  const maximum=[20,11,5,3,12,10];
   const rounds=list(input.rounds,6,x=>num(x,20));
   check(rounds.every((n,i)=>n<=maximum[i]) && rounds[5]%2===0 && rounds.slice(0,5).some(Boolean));
   const {memorySize,memorySeconds}=input;
-  check([4,6,8,10,12].includes(memorySize) && [10,15,20,30].includes(memorySeconds));
+  check([4,6,8,10,12,14,16].includes(memorySize) && [10,15,20,30].includes(memorySeconds));
   const shots=num(input.shots,10,1);
   const speeds=list(input.speeds,3,x=>num(x,2),1);
   check(new Set(speeds).size===speeds.length);
@@ -67,12 +74,13 @@ function replayRules(input) {
 
 // Positive field lists at every level, including stroke points. Neither the
 // current puzzle nor the room code, key, peer ID or cookies belong in Git.
-function round(row,[stage,round],lotCount,rules) {
+function round(row,[stage,round],lotCount,rules,maxCoins) {
+  const coin = x=>num(x,maxCoins);
   check(row.stage===stage && row.round===round && row.endedAt>=row.startedAt);
   check(row.lotCount===undefined || row.lotCount===lotCount);
   const safe = {
     stage,round,startedAt:stamp(row.startedAt),endedAt:stamp(row.endedAt),
-    coins:pair(row.coins,coin),delta:pair(row.delta,x=>num(x,999,-999))
+    coins:pair(row.coins,coin),delta:pair(row.delta,x=>num(x,maxCoins,-maxCoins))
   };
   // Keep the original six-lot representation byte-compatible on re-projection.
   if(rules) {
@@ -87,7 +95,12 @@ function round(row,[stage,round],lotCount,rules) {
       return {...safe,drawer:index(row.drawer),word:str(row.word),hint:str(row.hint),
         strokes:drawing(row.strokes),solved:flag(row.solved),
         guesses:list(row.guesses,20,g=>({at:stamp(g.at),text:str(g.text,48)}),0)};
-    case 1: return {...safe,strokes:pair(row.strokes,drawing)};
+    case 1:
+      if(rules && row.blindTopic!=null) {
+        safe.blindTopic=str(row.blindTopic);
+        check(safe.blindTopic.trim().length>0);
+      }
+      return {...safe,strokes:pair(row.strokes,drawing)};
     case 2: {
       const size=rules?.memorySize ?? 8;
       return {...safe,items:things(row.items,size),options:things(row.options,2*size),
@@ -142,7 +155,8 @@ export function archiveOnly({game,names}) {
   const limit = current + (game.phase==='play'?0:1);
   check(current>=0 && game.history.length===limit &&
     (game.phase!=='end'||limit===order.length),'只能备份双方已揭晓的完整轮次');
-  const history = game.history.map((row,i)=>round(row,order[i],lotCount,rules));
+  const maxCoins=coinLimit(rules);
+  const history = game.history.map((row,i)=>round(row,order[i],lotCount,rules,maxCoins));
   if(rules||lotCount===10) {
     const submitted=[0,0];
     for(const row of history) if(row.stage===5) check(++submitted[row.lot.author]<=lotCount/2);

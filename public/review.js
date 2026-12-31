@@ -1,7 +1,7 @@
-import {catalog,checkPlan} from '../engine.mjs?v=3'
+import {catalog,checkPlan} from '../engine.mjs?v=4'
 import {icon} from './icons.js'
 import {art} from './art.js'
-import {memoryTile,validPhoto} from './tiles.js?v=3'
+import {memoryTile,validPhoto} from './tiles.js?v=4'
 
 const bank=catalog()
 const exclusive=location.pathname.endsWith('/private.html')
@@ -11,14 +11,18 @@ const range=n=>Array.from({length:n},(_,i)=>i+1)
 const plain=ids(bank.things).filter(i=>!/^xj|^pic/.test(bank.things[i]))
 const travel=ids(bank.things).filter(i=>/^xj/.test(bank.things[i]))
 const personal=ids(bank.things).filter(i=>/^pic/.test(bank.things[i]))
-const names=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
+const names=['你画我猜',exclusive?'主题盲画':'盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
 const units=['题','轮','轮','轮','案','件 / 人']
-const sizes=[20,3,5,3,bank.cases.length,5]
+const sizes=[20,exclusive?bank.blindTopics.length:3,5,3,bank.cases.length,5]
 const sections=['plan','words','things','cases']
 const titles=['游戏安排','画题库','记忆橱窗','同伙口供']
+if(exclusive){
+ sections.splice(2,0,'blind')
+ titles.splice(2,0,'盲画主题')
+}
 const allCases=()=>bank.cases.map((c,index)=>({index,questions:ids(c.questions)}))
-const counts=[10,1,2,1,2,10]
-const defaults=()=>({rules:{rounds:[...counts],memorySize:8,memorySeconds:20,shots:3,speeds:[0,1,2]},
+const counts=[10,exclusive?3:1,2,1,2,10]
+const defaults=()=>({rules:{rounds:[...counts],memorySize:exclusive?10:8,memorySeconds:20,shots:3,speeds:[0,1,2]},
  words:ids(bank.words),customWords:[],things:[...plain],cases:allCases()})
 const clean=x=>String(x??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
 const draw=(list,n)=>{const a=[...list];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a.slice(0,n).sort((x,y)=>x-y)}
@@ -48,7 +52,7 @@ function transferValue(){
   if(!v?.startsWith('P3-')||v.length>5000)return
   const {rules,words,things,cases}=JSON.parse(atob(v.slice(3)))
   const plan={rules,words,things,cases,customWords:[]}
-  if(!things.every(i=>plain.includes(i)))return
+  if(rules.memorySize>12||!things.every(i=>plain.includes(i)))return
   checkPlan(plan)
   return plan
  }catch{}
@@ -86,6 +90,7 @@ function customCheck(s){
   const {conflict,seen}=uniqueWords(s)
   if(seen.size<n[0])return conflict+'再选 '+(n[0]-seen.size)+' 题，或点「抽足 '+n[0]+' 题」。'
  }
+ if(exclusive&&n[1]>s.blindTopics.length)return '盲画还要选 '+(n[1]-s.blindTopics.length)+' 个主题，或减少轮数。'
  if(n[2]&&s.things.length<2*r.memorySize)return '记忆橱窗还需选 '+(2*r.memorySize-s.things.length)+' 张，含等量干扰项。'
  if(!r.speeds.length)return '请至少开放一档投篮速度。'
  if(n[4]&&s.cases.length<n[4])return '还差 '+(n[4]-s.cases.length)+' 个案件，请补选或减少案件数。'
@@ -93,20 +98,30 @@ function customCheck(s){
 }
 
 export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=false,first='plan'}){
- const photos=exclusive&&album?.length&&album.length<=16&&album.every(validPhoto)?album:[]
+ const photos=exclusive&&album?.length&&album.length<=personal.length&&album.every(validPhoto)?album:[]
  const pics=personal.slice(0,photos.length)
- const state=structuredClone(transferValue()||initial||readReview()||defaults())
+ const prior=initial||readReview()
+ const state=structuredClone((!exclusive&&transferValue())||prior||defaults())
  const r=state.rules,n=r.rounds
- if(!initial&&!readReview()&&pics.length>=16)state.things=[...pics]
+ if(exclusive&&!Array.isArray(state.blindTopics)){
+  state.blindTopics=ids(bank.blindTopics)
+  // Upgrade the old full-album preset only. Keep edited subsets and live plans intact.
+  const oldAlbum=state.things.length===16&&personal.slice(0,16).every(i=>state.things.includes(i))
+  if(!initial&&oldAlbum&&n[1]===1)n[1]=counts[1]
+  if(!initial&&pics.length>=20&&(!prior||oldAlbum)){
+   state.things=[...pics]
+   if(r.memorySize===8)r.memorySize=10
+  }
+ }
  state.things=state.things.filter(i=>plain.includes(i)||exclusive&&(travel.includes(i)||pics.includes(i)))
  if(!state.things.length)state.things=[...plain]
  const get=id=>box.querySelector('#'+id)
- let selectedOnly=false
+ let selectedOnly=false,drawEvery=false
  let tab=first,caseIndex=state.cases[0]?.index||0,term='',busy=false
  const qids=i=>state.cases.find(c=>c.index===i)?.questions||[]
  const custom=()=>state.customWords.length
  const amount=()=>state.words.length+custom()
- const tabs=()=>[n.filter(Boolean).length+' 关',amount()+' 选 '+n[0],state.things.length+' 张',state.cases.length+' 选 '+n[4]]
+ const tabs=()=>[n.filter(Boolean).length+' 关',amount()+' 选 '+n[0],...(exclusive?[state.blindTopics.length+' 选 '+n[1]]:[]),state.things.length+' 张',state.cases.length+' 选 '+n[4]]
  box.innerHTML=`<div class="rev-top">
   <div class="line"><h2 id="modalTitle">今晚怎么玩？</h2><button class="ico" id="revClose" aria-label="放弃未保存的修改">${icon('x',22)}</button></div>
   <div class="rev-tabs">${titles.map((title,i)=>`<button type="button" data-tab="${sections[i]}"><b>${title}</b><small></small></button>`).join('')}</div>
@@ -134,6 +149,12 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
   get('transfer').disabled=busy||!!issue
   if(get('wordCount'))get('wordCount').textContent='选中 '+amount()+' 个 · 本局 '+n[0]+' 题'
   if(get('caseTotal'))get('caseTotal').textContent='选中 '+state.cases.length+' 案 · 本局 '+n[4]+' 案'
+  if(get('blindCount'))get('blindCount').textContent='已选 '+state.blindTopics.length+' 个 · '+(n[1]?'本局画 '+n[1]+' 轮':'本局跳过')
+  if(get('challengeState')){
+   const active=n[2]&&r.memorySize===16&&r.memorySeconds===15&&state.things.length>=32&&state.things.every(i=>pics.includes(i))
+   get('challengeState').textContent=active?'已启用':'启用 ›'
+   get('challengeState').parentElement.disabled=!!active
+  }
   if(get('itemCount'))get('itemCount').textContent='已选 '+state.things.length+' 张 · 至少 '+r.memorySize*2+' 张'
  }
  const go=(k,label)=>`<button class="mini plan-link" data-go="${k}">${label} ›</button>`
@@ -141,11 +162,11 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
   return pick('<span class="sr-only">'+names[i]+'数量</span>','aria-label="'+names[i]+'数量" data-round="'+i+'"',[0,...range(sizes[i])],i===5?n[i]/2:n[i],units[i]).replace('0 '+units[i]+'</option>','跳过</option>')
  }
  const speedOptions=()=>['慢速 · 3 枚','常速 · 5 枚','快速 · 8 枚'].map((name,i)=>`<label class="speed-pick"><input type="checkbox" data-speed-option="${i}" ${r.speeds.includes(i)?'checked':''}>${name}</label>`).join('')
- const memoryOptions=()=>`<div class="plan-row">${pick('每轮记','data-rule="memorySize"',[4,6,8,10,12],r.memorySize,'张')}${pick('时间','data-rule="memorySeconds"',[10,15,20,30],r.memorySeconds,'秒')}</div>`
+ const memoryOptions=()=>`<div class="plan-row">${pick('每轮记','data-rule="memorySize"',exclusive?[4,6,8,10,12,14,16]:[4,6,8,10,12],r.memorySize,'张')}${pick('时间','data-rule="memorySeconds"',[10,15,20,30],r.memorySeconds,'秒')}</div>`
  function planBody(){
   const desc=[
    `<p>轮流作画，猜中各得 10 枚，跳过各得 3 枚。</p>${go('words','从 '+bank.words.length+' 个词里挑题或自己出题')}`,
-   '<p>两人同时画，落笔后墨迹隐藏。一起揭晓，各得 15 枚。</p>',
+   '<p>两人同时画，落笔后墨迹隐藏。一起揭晓，各得 15 枚。</p>'+(exclusive?go('blind','从 '+bank.blindTopics.length+' 个主题里选，每轮不重样'):''),
    memoryOptions()+`<p>从 ${2*r.memorySize} 张中找回 ${r.memorySize} 张，保底 4 枚，每找对一张再得 2 枚。</p>${go('things',exclusive?'挑选旅行照片和物件':'挑选橱窗物件')}`,
    `<div class="plan-row">${pick('每人每轮','data-rule="shots"',range(10),r.shots,'球')}</div><p>指针指向篮筐时投球。每轮保底 5 枚，每球自己选速度，命中另得下列金币。</p><div class="speed-row">${speedOptions()}</div>`,
    `<p>分开答题，按一致比例计分。每案 6 至 24 枚。</p>${go('cases','从 '+bank.cases.length+' 个场景里选案件和问题')}`,
@@ -158,6 +179,15 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
    </div>`).join('')}</div>`
  }
  const tick=(kind,i,yes,content)=>`<label class="rev-cell"><input type="checkbox" data-kind="${kind}" data-n="${i}" ${yes?'checked':''}><span>${content}</span></label>`
+ function blindBody(){
+  const motifs=['🪞','🐎','🦊','🏔️','🎈','💐','🌅','☂️','🏀','🏡','🌙']
+  return `<div class="plan-row"><b id="blindCount"></b>${roundChoice(1)}</div>
+   <p class="rev-tip">两人同题盲画，交卷后一起揭晓。勾了肖像就先画彼此，其他主题随机抽，不重复。</p>
+   <div class="item-switch"><button data-action="clearBlind">清空重选</button><button data-action="portrait">只画对方</button><button data-action="allBlind">全选主题</button><button data-action="drawEvery">所选全画</button></div>
+   <div class="blind-list">${bank.blindTopics.map((name,i)=>tick('blind',i,state.blindTopics.includes(i),
+    `<i aria-hidden="true">${motifs[i]}</i><b>${clean(name)}</b>`)).join('')}</div>
+   <p class="rev-tip">想指定几题？点「清空重选」，勾几题就画几轮。也可以在右上角调少轮数。</p>`
+ }
  function caseBody(){
   const item=bank.cases[caseIndex]
   return `<div class="plan-row"><b id="caseTotal"></b>${roundChoice(4)}</div>
@@ -193,14 +223,15 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
   const group=(arr,title)=>arr.length?`<div class="rev-tip"><b>${title} · ${arr.length}</b><button data-group="${arr.join(',')}" class="mini">${arr.every(i=>state.things.includes(i))?'本组清空':'本组全选'}</button></div>
    <div class="rev-things ${arr===plain?'':'postcards'}">${arr.map(i=>tick('things',i,state.things.includes(i),memoryTile(bank.things[i],0,photos))).join('')}</div>`:''
   return `<div class="plan-row"><b id="itemCount"></b>${roundChoice(2)}</div>${memoryOptions()}
-   <div class="rev-tip"><span>展示和干扰各 ${r.memorySize} 张，每轮重新抽取。</span><button class="mini" data-action="clearThings">清空全部</button></div>
+   <div class="rev-tip"><span>展示和干扰各 ${r.memorySize} 张，${exclusive?"多轮优先展示看得少的实拍。":"每轮重新抽取。"}</span><button class="mini" data-action="clearThings">清空全部</button></div>
    <div class="item-switch">${pics.length?'<button data-action="photoOnly">只用新疆实拍</button>':''}${exclusive?'<button data-action="travelOnly">只用旅行插画</button>':''}<button data-action="plainOnly">只用小物件</button></div>
+   ${pics.length>=32?'<button class="photo-challenge" data-action="hardPhotos"><b>实拍挑战</b><span>15 秒记 16 张，从 32 张中找回</span><strong id="challengeState">启用 ›</strong></button>':''}
    ${exclusive?(pics.length?'<p class="rev-tip">选中的实拍缩略图会同步给已获准的搭档，回忆册在本机显示。</p>':'<p class="rev-tip">房主从专属票入场后可选新疆实拍。</p>')+group(pics,'新疆九日 · 实拍')+group(travel,'旅途插画'):''}
    ${group(plain,'随身小物')}`
  }
  function load(reset=true){
   const top=body.scrollTop
-  body.innerHTML=({plan:planBody,words:wordsBody,things:thingsBody,cases:caseBody})[tab]()
+  body.innerHTML=({plan:planBody,words:wordsBody,blind:blindBody,things:thingsBody,cases:caseBody})[tab]()
   body.scrollTop=reset?0:top
   update()
  }
@@ -215,6 +246,13 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
  }
  body.onchange=e=>{
   const el=e.target,d=el.dataset,{kind,n:i}=d
+  if(exclusive&&(d.round==='1'||d.enable==='1'))drawEvery=false
+  if(kind==='blind'){
+   state.blindTopics=changed(state.blindTopics,+i,el.checked)
+   if(drawEvery||!n[1]||(!el.checked&&n[1]>state.blindTopics.length))n[1]=state.blindTopics.length
+   body.querySelector('[data-round="1"]').value=n[1]
+   update();return
+  }
   if(d.enable!=null){n[d.enable]=el.checked?counts[d.enable]:0;if(!n[3]&&!r.speeds.length)r.speeds=[1]}
   else if(d.round!=null){n[d.round]=Number(el.value)*(d.round==='5'?2:1);if(!n[3]&&!r.speeds.length)r.speeds=[1]}
   else if(d.rule)r[d.rule]=Number(el.value)
@@ -239,13 +277,20 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
   const d=b.dataset
   if(d.go){tab=d.go;load();return}
   if(d.case!=null){caseIndex=Number(d.case);load(false);return}
-  if(d.preset)n.splice(0,6,...(d.preset==='short'?[2,1,1,1,1,2]:counts))
+  if(d.preset){
+   n.splice(0,6,...(d.preset==='short'?[2,1,1,1,1,2]:counts))
+   drawEvery=false
+  }
   if(d.category||d.group){
    const group=(d.category||d.group).split(',').map(Number),k=d.category?'words':'things'
    const add=!group.every(i=>state[k].includes(i))
    for(const i of group)state[k]=changed(state[k],i,add)
   }
   switch(d.action){
+   case 'clearBlind':state.blindTopics=[];n[1]=0;drawEvery=true;break
+   case 'portrait':state.blindTopics=[0];n[1]=1;drawEvery=true;break
+   case 'allBlind':state.blindTopics=ids(bank.blindTopics);n[1]||=counts[1];drawEvery=false;break
+   case 'drawEvery':n[1]=state.blindTopics.length;drawEvery=true;break
    case 'case':setCase(qids(caseIndex).length?[]:ids(bank.cases[caseIndex].questions));break
    case 'caseNone':state.cases=[];break
    case 'caseOnly':state.cases=[];setCase(ids(bank.cases[caseIndex].questions));n[4]=1;break
@@ -270,8 +315,13 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
      term='';break
    }
    case 'clearThings':state.things=[];break
-   case 'photoOnly':state.things=[...pics];r.memorySize=Math.min(r.memorySize,8);break
-   case 'travelOnly':state.things=[...travel];break
+   case 'hardPhotos':{
+    const chosen=state.things.filter(i=>pics.includes(i))
+    state.things=chosen.length>=32?chosen:[...pics]
+    n[2]||=counts[2];r.memorySize=16;r.memorySeconds=15;break
+   }
+   case 'photoOnly':state.things=[...pics];r.memorySize=Math.min(r.memorySize,2*Math.floor(pics.length/4));break
+   case 'travelOnly':state.things=[...travel];r.memorySize=Math.min(r.memorySize,12);break
    case 'plainOnly':state.things=[...plain];break
   }
   load(false)

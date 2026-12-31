@@ -281,3 +281,46 @@
  .pg .pg-shots{gap:5px}
  .pg .pg-shelf:has(.travel-tile):not(.pg-pick){padding:6px}
 }
+.pg .pg-line .pg-topic>span{min-width:0;overflow-wrap:anywhere}
+.pg .pg-blind-title{text-align:center;font-size:16px;margin-bottom:14px;overflow-wrap:anywhere}
+.pg .pg-blind-title .pg-word{max-width:100%;vertical-align:middle}
+/* Only the extended 14- and 16-card rounds need the denser grid.
+   The review stylesheet also targets photo cards and loads after this file. */
+.pg .pg-many .pg-shelf{
+  --pg-columns:4!important;
+  grid-auto-rows:clamp(56px,min(18vw,15svh),110px);
+  gap:clamp(6px,1.65vw,10px);
+}
+.pg .pg-many .pg-shelf:not(.pg-pick){padding:9px}
+.pg .pg-many .pg-shelf.pg-pick{max-width:550px;margin:14px auto}
+.pg .pg-many .pg-shelf>span,
+.pg .pg-many .pg-shelf.pg-pick>button,
+.pg .pg-many .pg-shelf.pg-pick:has(.trip-shot)>button{
+  min-height:0!important;min-width:0;aspect-ratio:auto!important;height:100%;padding:2px;
+  grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);
+  line-height:1.1;font-size:clamp(25px,7.5vw,40px);scroll-margin-bottom:82px
+}
+.pg .pg-many .pg-shelf .travel-tile,.pg .pg-many .pg-shelf .tile-art{min-height:0}
+.pg .pg-many .pg-shelf .travel-tile img.trip-shot{object-fit:contain;background:#24284a}
+.pg .pg-many .pg-shelf .tile-art{height:auto;max-height:calc(100% - 15px)}
+.pg .pg-many .pg-shelf .tile-art img{height:100%;min-height:0}
+.pg .pg-many .pg-shelf .tile-art span{font-size:clamp(18px,5.3vw,29px)}
+.pg .pg-many .pg-shelf .travel-tile small{flex:none;white-space:nowrap}
+.pg .pg-many .pg-memory-submit{
+  padding:9px 0 max(5px,env(safe-area-inset-bottom));
+  border-top:1px dashed #cbc4b4;background:var(--white)
+}
+@media (max-width:630px){
+  .pg .pg-many .pg-awning{height:19px}
+  .pg .pg-many .pg-timer{margin:8px 0}
+  .pg .pg-many .pg-shelf.pg-pick{grid-auto-rows:clamp(51px,min(16vw,calc((100svh - 360px)/8)),76px);gap:7px}
+  .pg .pg-many .pg-shelf .travel-tile small{font-size:10px}
+  .pg .pg-many .pg-shelf.pg-pick>button[aria-pressed=true]:after{width:18px;height:18px;right:-3px;top:-3px;font-size:12px}
+}
+@media (min-width:631px){
+  .pg .pg-many .pg-shelf.pg-pick{--pg-columns:6!important;grid-auto-rows:74px}
+}
+@media (max-height:660px){
+  .pg .pg-many .pg-shelf:not(.pg-pick){grid-auto-rows:clamp(50px,9.8svh,64px)}
+  .pg .pg-many .pg-tip.pg-center{display:none}
+}

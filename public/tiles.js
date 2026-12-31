@@ -25,7 +25,7 @@ export function validPhoto(src){
  return typeof src==='string'&&src.length<=7200&&/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+=*$/.test(src)
 }
 export function rememberPhotos(startAt,photos){
- if(!Number.isSafeInteger(startAt)||!Array.isArray(photos)||photos.length>16||!photos.every(validPhoto))return
+ if(!Number.isSafeInteger(startAt)||!Array.isArray(photos)||photos.length>40||!photos.every(validPhoto))return
  if(frames.get(startAt)===photos)return
  frames.set(startAt,photos)
 }

@@ -301,6 +301,9 @@
 .mem-objects[data-size="4"] > div:not(.mem-count) { grid-template-columns:repeat(4,minmax(0,1fr)); }
 .mem-objects:is([data-size="6"],[data-size="12"]) > div:not(.mem-count) { grid-template-columns:repeat(6,minmax(0,1fr)); }
 .mem-objects[data-size="10"] > div:not(.mem-count) { grid-template-columns:repeat(5,minmax(0,1fr)); }
+@media (min-width:681px) {
+ .mem-objects[data-size="14"] > div:not(.mem-count) { grid-template-columns:repeat(7,minmax(0,1fr)); }
+}
 .mem-objects .travel-tile { display:flex; align-items:center; flex-direction:column; justify-content:center; text-align:center; width:100%; }
 .mem-objects > div:not(.mem-count) > span:has(.travel-tile) { display:flex; align-items:center; min-height:71px; }
 .mem-objects .travel-tile :is(img,svg) { display:block; width:90%; height:clamp(38px,10vw,64px); object-fit:contain; border-radius:7px; }
@@ -322,5 +325,6 @@
  .mem-objects:is([data-size="6"],[data-size="12"]) > div:not(.mem-count) { grid-template-columns:repeat(3,minmax(0,1fr)); }
  .mem-objects[data-size="10"] > div:not(.mem-count) > span:has(.travel-tile) { min-height:62px; }
  .mem-objects[data-size="10"] .travel-tile small { font-size:10px; }
+ .mem-objects[data-size="14"] > div:not(.mem-count) > span:nth-child(13) { grid-column:2; }
  .mem-rounds button { font-size:13px; padding:6px 7px; }
 }

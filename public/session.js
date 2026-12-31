@@ -1,8 +1,8 @@
-import {act,newGame,view} from '../engine.mjs?v=3'
-import {connect,secret} from './wire.js?v=3'
-import {relay} from './relay.js?v=3'
-import {saveRoom,saveReel} from './db.js?v=3'
-import {archiveOnly} from './backup.js?v=3'
+import {act,newGame,view} from '../engine.mjs?v=4'
+import {connect,secret} from './wire.js?v=4'
+import {relay} from './relay.js?v=4'
+import {saveRoom,saveReel} from './db.js?v=4'
+import {archiveOnly} from './backup.js?v=4'
 
 export const API='https://pair-party-r97.vercel.app/api/room'
 const validName=n=>typeof n==='string'&&n.trim()&&n.length<=24

@@ -1,7 +1,7 @@
-import { paintStroke, hoopSvg } from './play.js?v=3'
+import { paintStroke, hoopSvg } from './play.js?v=4'
 import { zipSync, strToU8 } from './fflate.js'
-import { archiveOnly } from './backup.js?v=3'
-import { memoryTile, tileName } from './tiles.js?v=3'
+import { archiveOnly } from './backup.js?v=4'
+import { memoryTile, tileName } from './tiles.js?v=4'
 
 const TITLES = ['你画我猜', '盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会']
 const PAIR = [0, 1]
@@ -44,6 +44,8 @@ function memory(run, fallbackNames) {
   const names = PAIR.map(i => run.names?.[i] || fallbackNames?.[i] || '玩家 ' + (i + 1))
   const safe = run.game.history.length ? archiveOnly({ game: run.game, names }).game : null
   const history = safe?.history || []
+  const titles = [...TITLES]
+  if (history.some(r => r.blindTopic)) titles[1] = '主题盲画'
   const start = run.startedAt || run.game.startAt || history[0]?.startedAt || run.endedAt || Date.now()
   const ended = run.endedAt || run.game.endedAt || (run.game.phase === 'end' && history.at(-1)?.endedAt) || null
   const coins = history.at(-1)?.coins || [0, 0]
@@ -51,19 +53,20 @@ function memory(run, fallbackNames) {
   for (const row of history) {
     if (row.stage > 1) continue
     for (const side of row.stage === 0 ? [row.drawer] : PAIR) {
-      const label = row.stage === 0 ? '你画我猜 · ' + row.word : '盲画肖像 · ' + names[1 - side]
+      const subject = row.stage === 0 ? row.word : row.blindTopic || names[1 - side]
+      const label = titles[row.stage] + ' · ' + subject
       pictures.push({
-        row, side, label, file: TITLES[row.stage] + '-' +
+        row, side, label, subject, file: titles[row.stage] + '-' +
           (row.version === 3 ? '第' + pad(row.round + 1) + '轮-' : '') + (side + 1) + '.png',
         strokes: row.stage === 0 ? row.strokes : row.strokes[side]
       })
     }
   }
   const rounds = safe?.rules?.rounds || [2,1,1,1,1,safe?.lotCount ?? 6]
-  return { names, history, pictures, start, ended, coins, rounds, lotCount: rounds[5], safe }
+  return { names, history, pictures, start, ended, coins, rounds, lotCount: rounds[5], safe, titles }
 }
 
-function textNotes({ names, history, start, ended, coins, pictures, safe }) {
+function textNotes({ names, history, start, ended, coins, pictures, safe, titles }) {
   const lines = [
     '双人游乐社　·　' + names.join(' 与 '),
     date(start) + '　' + time(start) + (ended ? ' 开场，共 ' + duration(ended - start) : ' 开场，连载中'),
@@ -72,20 +75,20 @@ function textNotes({ names, history, start, ended, coins, pictures, safe }) {
     '画板尺寸为 600 × 420，投篮角度以正上方为 0°。'
   ]
   if (safe.rules) {
-    lines.push('本局设置　' + safe.rules.rounds.flatMap((n,i)=>n?[TITLES[i] + ' ' + n + ' 轮']:[]).join('　'))
+    lines.push('本局设置　' + safe.rules.rounds.flatMap((n,i)=>n?[titles[i] + ' ' + n + ' 轮']:[]).join('　'))
     if (safe.rules.rounds[2]) lines.push('每轮记忆 ' + safe.rules.memorySize + ' 件物品，用时 ' + safe.rules.memorySeconds + ' 秒。私人照片只记录编号。')
   }
   for (const row of history) {
     const { stage, round, startedAt, endedAt, delta } = row
     lines.push('', '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
-      pad(stage + 1) + '　' + TITLES[stage] + (row.roundCount > 1 || [0, 5].includes(stage) ? '　第' + (round + 1) + '轮' : ''),
+      pad(stage + 1) + '　' + titles[stage] + (row.roundCount > 1 || [0, 5].includes(stage) ? '　第' + (round + 1) + '轮' : ''),
       time(startedAt) + ' — ' + time(endedAt) + '　' + duration(endedAt - startedAt), '')
     if (stage === 0) {
       lines.push(names[row.drawer] + ' 画「' + row.word + '」，' + names[1 - row.drawer] + (row.solved ? ' 猜中了' : ' 未猜中'))
       if (row.hint) lines.push('提示　' + row.hint)
       row.guesses.forEach(g => lines.push('　' + duration(g.at - startedAt) + '　' + g.text))
     } else if (stage === 1) {
-      lines.push('两人各画了一幅对方的肖像。')
+      lines.push(row.blindTopic ? '两人一起盲画「' + row.blindTopic + '」。' : '两人各画了一幅对方的肖像。')
     } else if (stage === 2) {
       lines.push('橱窗里的物品　' + tileList(row.items))
       PAIR.forEach(i => lines.push(names[i] + '　' + row.scores[i] + '/' + row.items.length + '　' + tileList(row.answers[i])))
@@ -144,7 +147,7 @@ const png = canvas => new Promise((resolve, reject) => canvas.toBlob(blob =>
   blob ? resolve(blob) : reject(new Error('未能生成图片')), 'image/png'))
 
 // A 4:5 print with the actual drawings, sized for a phone screen or a scrapbook.
-function contactSheet({ names, pictures, history, start, ended, coins, rounds }, page, pages) {
+function contactSheet({ names, pictures, history, start, ended, coins, rounds, titles }, page, pages) {
   const all = pictures
   pictures = pictures.slice(page * 4, page * 4 + 4)
   const canvas = document.createElement('canvas')
@@ -201,14 +204,14 @@ function contactSheet({ names, pictures, history, start, ended, coins, rounds },
       const tx = x + (single ? 28 : 382)
       const ty = y + (single ? 464 : 95)
       box(tx, ty - 23, 112, 31, color, 8)
-      line(TITLES[p.row.stage], tx + 17, ty, 18, 82)
+      line(titles[p.row.stage], tx + 17, ty, 18, 82)
       line(names[p.side] + ' 画的', tx, ty + 42, 18, 222)
-      line('「' + (p.row.stage === 0 ? p.row.word : names[1 - p.side]) + '」',
+      line('「' + p.subject + '」',
         single ? tx + 222 : tx - 8, single ? ty + 42 : ty + 84, 30, 246)
     } else {
       c.fillStyle = color
       c.fillRect(x + 12, y + 218, 6, 29)
-      line(names[p.side] + ' 画的「' + (p.row.stage === 0 ? p.row.word : names[1 - p.side]) + '」',
+      line(names[p.side] + ' 画的「' + p.subject + '」',
         x + 28, y + 240, 17, 270)
     }
   })
@@ -239,7 +242,7 @@ async function makeBundle(record, isCurrent) {
     ...(record.safe.rules ? { version:3, rules:record.safe.rules, lotCount:record.lotCount }
       : record.lotCount === 10 ? { lotCount: 10 } : {}),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    stageNames: TITLES,
+    stageNames: record.titles,
     drawings: pictures.map(p => ({
       file: p.file, stage: p.row.stage, round: p.row.round, artist: p.side, label: p.label
     })),
@@ -304,7 +307,7 @@ export function renderArchive(root, ctx) {
         <b>${row.solved ? '猜中了！' : row.skippedBy == null ? '未猜中' : '跳过'}</b></div>${money(row)}`
       : ''
     return `<article class="mem-picture">
-      <div class="mem-caption">${player(picture.side)}<span>画的</span><strong>${esc(row.stage === 0 ? row.word : names[1 - picture.side])}</strong></div>
+      <div class="mem-caption">${player(picture.side)}<span>画的</span><strong>${esc(picture.subject)}</strong></div>
       <canvas data-art="${index}" aria-label="${esc(names[picture.side] + '的画作，' + picture.label)}" width="1200" height="840"></canvas>
       <div class="mem-controls">
         <button type="button" data-play="${index}">${icon('play', 16)}回放</button>
@@ -458,7 +461,10 @@ export function renderArchive(root, ctx) {
     const steps = paged ? `<div class="mem-rounds">
       <button type="button" data-turn="-1" ${cursor===0?'disabled':''}>上一轮</button>
       <label class="mem-select"><select data-reel aria-label="切换轮次">
-      ${rows.map((r,i) => `<option value="${i}" ${i===cursor?'selected':''}>第 ${i+1} / ${rows.length} 轮${r.title || r.word ? ' · ' + esc(r.title || r.word) : ''}</option>`).join('')}
+      ${rows.map((r,i) => {
+        const subject = r.title || r.word || r.blindTopic
+        return `<option value="${i}" ${i===cursor?'selected':''}>第 ${i+1} / ${rows.length} 轮${subject ? ' · ' + esc(subject) : ''}</option>`
+      }).join('')}
       </select>${icon('chevron-down',16)}</label>
       <button type="button" data-turn="1" ${cursor===rows.length-1?'disabled':''}>下一轮</button>
       </div>
@@ -469,7 +475,7 @@ export function renderArchive(root, ctx) {
     const content = root.querySelector('.mem-film')
     content.innerHTML = `<div class="mem-heading">
       <div><small>${time(first.startedAt)} — ${time(last.endedAt)}　·　${duration(last.endedAt - first.startedAt)}</small>
-      <h3>${esc(TITLES[stage])}</h3></div>
+      <h3>${esc(record.titles[stage])}</h3></div>
       ${money({ delta: PAIR.map(i => sum(rows, i)) })}
     </div>
     ${steps}
@@ -514,7 +520,7 @@ export function renderArchive(root, ctx) {
           </div>
         </section>
         <nav class="mem-nav" aria-label="选择游戏回放">
-          ${TITLES.map((name, n) => !record.rounds[n] ? '' : `<button type="button" data-stage="${n}" ${!available.has(n) ? 'disabled' : ''}>
+          ${record.titles.map((name, n) => !record.rounds[n] ? '' : `<button type="button" data-stage="${n}" ${!available.has(n) ? 'disabled' : ''}>
             ${art(n, 48)}<span>${name}</span></button>`).join('')}
         </nav>
         <section class="mem-film panel"></section>

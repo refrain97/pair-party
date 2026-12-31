@@ -1,12 +1,17 @@
-import {memoryTile} from './tiles.js?v=3';
+import {memoryTile} from './tiles.js?v=4';
 // Each play screen owns its listeners and animation loop. New snapshots only
 // update the parts that changed, so painting, aiming and typing stay local.
 const inks = ['#24284a', '#f45642', '#eda21c', '#309b79', '#4774da', '#a45cbc'];
 const brushes = [4, 9, 18];
-const stages = ['你画我猜', '盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会'];
+const privatePage=globalThis.location?.pathname?.endsWith('/private.html');
+const stages = ['你画我猜', privatePage?'主题盲画':'盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会'];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, s => (
   {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[s]
 ));
+function blindTopic(row){
+  const title=typeof row?.blindTopic==='string'?row.blindTopic.trim():'';
+  return title==='对方的肖像'?'':esc(title);
+}
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const tag = (text, tone='') => `<span class="pg-tag ${tone}">${text}</span>`;
 const coin = '<span class="pg-coin" aria-hidden="true">✦</span>';
@@ -112,7 +117,11 @@ function locked(s){
   const c=current(s);
   const seller=s.ctx.game.rules && c.lot?.author===self(s);
   switch(s.ctx.game.stage){
-    case 1:return body(s,wait(s,'肖像已封存','两幅画会一起拆封，看看彼此眼中的自己。'));
+    case 1:{
+      const topic=blindTopic(c);
+      return body(s,topic?wait(s,'画作已封存',`这轮你们画的都是「${topic}」。两人交卷后一起揭晓。`):
+        wait(s,'肖像已封存','两幅画会一起拆封，看看彼此眼中的自己。'));
+    }
     case 2:return body(s,wait(s,'答案已锁定',memoryStrip(s,c.answers||[])));
     case 4:return body(s,wait(s,'口供已密封','等另一份口供交上来，再一起对答案。'));
     case 5:return body(s,wait(s,seller?'底价已密封':c.bid?'出价已密封':'这次先不拍',
@@ -155,12 +164,15 @@ function guesses(s){
 }
 function drawGame(s){
   const c=current(s), blind=s.ctx.game.stage===1, drawing=blind || c.drawer===self(s);
+  const topic=blind&&blindTopic(c);
   const {maxStrokes=150,maxPoints=7000}=s.ctx.game.rules||{};
   const note=tag(roundLabel(s)+(blind?' · 各 +15':' · 猜中各 +10'),'yellow');
-  const role=blind?`<strong>${icon(s,'eye-off')} 只看对方</strong>`:
+  const role=topic?`<strong class="pg-topic">${icon(s,'eye-off')} <span>一起画 <b class="pg-word">${topic}</b></span></strong>`:
+    blind?`<strong>${icon(s,'eye-off')} 只看对方</strong>`:
     drawing?`<strong>请画 <b class="pg-word">${esc(c.word)}</b></strong>`:
     `<strong>${esc(c.hint)}</strong>`;
-  const rule=blind?'看着对方或凭印象画。落笔不显色，两人完成后才会揭晓。':drawing?
+  const rule=topic?'你们拿到的是同一道题。凭想象各画一幅，笔迹会隐藏，等两人都交卷再一起看。':
+    blind?'看着对方或凭印象画。落笔不显色，两人完成后才会揭晓。':drawing?
     `每画完一笔就会同步给 ${user(s,other(s))}。别直接写出答案哦。`:
     `${user(s,other(s))} 在画，你来猜。最多 20 次机会。`;
   const tools=`<div class="pg-tools">
@@ -186,10 +198,10 @@ function drawGame(s){
       <span class="pg-dim" data-pg="inkStatus" role="status"></span></div>
       <div class="pg-ink"><span data-pg="inkLimit"></span><progress data-pg="inkGauge" max="1" value="1" aria-label="剩余画笔容量"></progress></div>` :
       `<form data-pg="guessForm" class="pg-row">
-       <input autocomplete="off" enterkeyhint="send" maxlength="24" required data-pg="guessText" aria-label="输入猜测" placeholder="我猜是……">
+       <input autocomplete="off" enterkeyhint="send" maxlength="${privatePage?48:24}" required data-pg="guessText" aria-label="输入猜测" placeholder="我猜是……">
        <button class="btn primary" data-pg="guessButton" type="submit">${icon(s,'send',17)} 猜一下</button>
       </form>`}
-    ${blind ? `<div class="pg-line pg-footer"><div data-pg="other"></div>${button('finish','封存肖像 '+icon(s,'check'))}</div>`:
+    ${blind ? `<div class="pg-line pg-footer"><div data-pg="other"></div>${button('finish',(topic?'封存画作 ':'封存肖像 ')+icon(s,'check'))}</div>`:
       `<div class="pg-footer">
         <div class="pg-line"><b>已经猜过 <small data-pg="count"></small></b>
         <button type="button" class="pg-link" data-pg="skip">跳过本轮 · 各 +3</button></div>
@@ -245,6 +257,7 @@ function drawGame(s){
     bind(s,'guessForm','submit',e=>{
       e.preventDefault();
       const text=input.value.trim();
+      if([...text].length>24){s.ctx.toast('猜测最多 24 个字');return;}
       if(text) send(s,{type:'guess',text},'guessButton',()=>{
         if(input.value.trim()===text)input.value='';
       });
@@ -337,9 +350,10 @@ function memoryStrip(s,items,correct){
 function memory(s){
   const picks=new Set();
   const size=s.ctx.game.rules?.memorySize||8, seconds=s.ctx.game.rules?.memorySeconds||20;
+  const layout=size>=14?' pg-many':'';
   let phase='',requested=false;
   function preview(){
-    body(s,`<section class="panel pg-pad pg-memory">
+    body(s,`<section class="panel pg-pad pg-memory${layout}">
       ${promptBar(s,tag(roundLabel(s),'yellow'),`<strong>记住这 ${size} 张图</strong>`,`你有 ${seconds} 秒。每找对 1 张 +2，交卷再得 4 枚金币。`)}
       <div class="pg-timer">
         <div><i data-pg="timeBar"></i></div><strong data-pg="timeLeft">${seconds} 秒</strong>
@@ -366,11 +380,11 @@ function memory(s){
   }
   function choose(){
     const options=current(s).options;
-    body(s,`<section class="panel pg-pad pg-memory">
+    body(s,`<section class="panel pg-pad pg-memory${layout}">
       ${promptBar(s,tag(roundLabel(s),'yellow'),`<strong>找出刚才的 ${size} 张图</strong>`,'点一下选中，再点取消。每张 +2，交卷另得 4 枚。')}
       <div class="pg-shelf pg-pick pg-grid-${cols(options.length)}">${options.map((it,i)=>`
        <button type="button" aria-pressed="false" data-choice="${i}">${memoryTile(it,s.ctx.game.startAt)}</button>`).join('')}</div>
-      <div class="pg-line"><div data-pg="other"></div>${button('submit','交卷')}</div>
+      <div class="pg-line pg-memory-submit"><div data-pg="other"></div>${button('submit','交卷')}</div>
     </section>`);
     function show(){
       setText(s,'submit',`交卷 · ${picks.size} / ${size}`);
@@ -654,10 +668,17 @@ function recap(s,r){
           <p>${who(s,r.drawer)} 画的是 <strong class="pg-word">${esc(r.word)}</strong></p>
           <div class="pg-guesses">${r.guesses.map((g,i)=>tag(esc(g.text),r.solved&&i===r.guesses.length-1?'mint':'plain')).join('')}</div>
         </div>`];
-    case 1:
+    case 1:{
+      const topic=blindTopic(r);
+      if(topic)return ['同一道题，两幅画',`
+        <p class="pg-blind-title">本轮题目 <b class="pg-word">${topic}</b></p>
+        <div class="pg-twins">${sides.map(i=>`<figure>
+          <div class="pg-board"><canvas width="1200" height="840" data-pg="pic${i}" aria-label="${user(s,i)}画的${topic}"></canvas></div>
+          <figcaption>${who(s,i)} 的作品</figcaption></figure>`).join('')}</div>`];
       return ['原来我在你眼里长这样',`<div class="pg-twins">${sides.map(i=>`<figure>
           <div class="pg-board"><canvas width="1200" height="840" data-pg="pic${i}" aria-label="${user(s,i)}画的肖像"></canvas></div>
           <figcaption>${who(s,i)} 画的 ${who(s,1-i)}</figcaption></figure>`).join('')}</div>`];
+    }
     case 2:
       return ['橱窗重新开张',`<div class="pg-center"><b>刚才展示的是</b>${memoryStrip(s,r.items)}</div>
         ${sides.map(i=>`<div class="pg-line"><b>${who(s,i)}</b>${tag('记对 '+r.scores[i]+' / '+r.items.length,'mint')}</div>

@@ -174,3 +174,45 @@ test('v3 material exports keep all drawing rounds, reserve outcomes and memories
   for(const piece of ['已揭晓 12 轮',title,'草原骑马','照片 03','快速 +8','慢速 +3','每轮记忆 4 件物品','底价 3',
     '未达底价，流拍','用 3 枚金币拍下','一致的口供　1/2']) assert.ok(notes.includes(piece),piece);
 });
+
+test('private exports name every blind drawing theme and retain photo numbers without thumbnails',async()=>{
+  const {data,deps,writes}=mock();
+  const game=newGame(data[1].game.startAt);
+  const rules={rounds:[0,11,1,0,0,0],memorySize:14,memorySeconds:15,shots:1,speeds:[1]};
+  let now=game.startAt;
+  const move=(side,type,p={})=>act(game,side,{type,...p},now+=1000);
+  const ready=()=>[0,1].forEach(i=>move(i,'ready',game.phase==='lobby'?{lots:[]}:{}));
+  move(0,'configure',{review:{rules,blindTopics:Array.from({length:11},(_,index)=>index)}});
+  for(let k=0;k<11;k++){
+    ready();
+    for(const i of [0,1]){
+      move(i,'stroke',{stroke:{color:'#202034',width:4,points:[[k+i,300],[225,110]]}});
+      move(i,'submit');
+    }
+  }
+  ready();
+  now=game.current.revealUntil;
+  const memory=game.current;
+  memory.options[memory.options.indexOf(memory.items[0])]='pic40';
+  memory.items[0]='pic40';
+  for(const i of [0,1])move(i,'memory',{answers:memory.items});
+  ready();
+  game.photos=Array(40).fill('NEVER-IN-ARCHIVE');
+  data[1]={game,names:['橘子','桃子']};
+  await main(['--cloud','--latest'],deps);
+  const {files}=writes[0];
+  const notes=files['取材手记.txt'];
+  assert.equal(Object.keys(files).filter(key=>key.endsWith('.svg')).length,22);
+  assert.ok(files['主题盲画-第11轮-2.svg']);
+  assert.match(notes,/主题盲画 11 轮/);
+  assert.match(notes,/每轮记忆 14 件物品/);
+  assert.match(notes,/猜对 14\/14/);
+  assert.match(notes,/照片 40/);
+  assert.doesNotMatch(JSON.stringify(files),/photos|data:image|NEVER-IN-ARCHIVE|blindQueue|blindTopics|盲画肖像/);
+  const {history}=JSON.parse(files['对局记录.json']).game;
+  assert.equal(history.at(-1).options.length,28);
+  for(const r of history.slice(0,11)){
+    assert.ok(notes.includes('「'+r.blindTopic+'」'));
+    assert.equal(r.blindTopic,game.history[r.round].blindTopic);
+  }
+});

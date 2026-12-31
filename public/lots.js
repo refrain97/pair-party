@@ -21,7 +21,7 @@ const ideas=[
   ['双人旅行明信片','你选一段旅行回忆，我把它画成明信片送给你。'],
   ['今天只听你说','我留出半小时认真听你讲，先不出主意。']
 ]
-const titles=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
+const titles=['你画我猜',globalThis.location?.pathname?.endsWith('/private.html')?'主题盲画':'盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
 const text=x=>String(x??'').normalize('NFKC').replace(/[\r\n\t\u2028\u2029]+/g,' ').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu,'').trim()
 const esc=value=>String(value??'').replace(/[&<>"']/g,x=>(
   {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]

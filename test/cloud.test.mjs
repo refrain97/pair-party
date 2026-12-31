@@ -545,9 +545,9 @@ const photo = 'data:image/jpeg;base64,' + Buffer.concat([
   Buffer.alloc(4900,99),Buffer.from([255,217])
 ]).toString('base64')
 const privatePlan = {
-  rules:{rounds:[1,0,1,0,0,0],memorySize:4,memorySeconds:10,shots:2,speeds:[0,2]},
+  rules:{rounds:[1,0,1,0,0,0],memorySize:16,memorySeconds:10,shots:2,speeds:[0,2]},
   words:[], customWords:[{word:'牵着手散步', hint:'回家的路'}],
-  photos:Array(16).fill(photo)
+  photos:Array(40).fill(photo)
 }
 test('album requires the bound owner device; host key alone, guest or quick endpoint cannot access it', async()=>{
   const {send,blob,join,stats}=fixture()
@@ -566,12 +566,64 @@ test('album requires the bound owner device; host key alone, guest or quick endp
   await send({...host,device:reader.device,op:'join'})
   await send(query,403)
   assert.deepEqual(await send({...reader,op:'album'}),{photos:[photo]})
+  blob.album=async()=>({photos:privatePlan.photos})
+  assert.equal((await send({...reader,op:'album'})).photos.length,40)
+  blob.album=async()=>({photos:[...privatePlan.photos,photo]})
+  await send({...reader,op:'album'},503)
   const quick=quickFixture()
   await quick.send(query,403)
   await quick.send({...owner,op:'action',action:{type:'configure',review:{photos:[photo]}}},403)
   assert.equal(quick.stats().reads,0)
   blob.album=async()=>{throw new Error(photo)}
   assert.ok(!JSON.stringify(await send({...reader,op:'album'},503)).includes('base64'))
+})
+
+test('quick rooms reject private plan features before storage and preserve the old public limits',async()=>{
+  const {send,stats}=quickFixture()
+  const rules={rounds:[0,3,1,0,0,0],memorySize:12,memorySeconds:20,shots:1,speeds:[1]}
+  const cfg=review=>({...owner,op:'action',action:{type:'configure',review}})
+  await send(cfg({rules,blindTopics:[0,1,2]}),403)
+  await send(cfg({rules:{...rules,rounds:[0,4,1,0,0,0]}}),403)
+  for(const memorySize of [14,16])await send(cfg({rules:{...rules,memorySize}}),403)
+  await send({...cfg({rules}),pad:'x'.repeat(150000)},413)
+  assert.equal(stats().reads,0)
+  await send({...owner,op:'join'})
+  await send({...guest,op:'join'})
+  const {pending}=await send({...owner,op:'sync'})
+  const {game}=await send({...owner,op:'approve',requestId:pending.requestId})
+  const plan=action(owner,game,{type:'configure',review:{rules}})
+  const accepted=await send({...plan,pad:'x'.repeat(40000)})
+  assert.equal(accepted.game.rules.rounds[1],3)
+  assert.equal(accepted.game.rules.memorySize,12)
+  await send(action(owner,game,{type:'ready',lots:[]}))
+  const current=await send(action(guest,game,{type:'ready',lots:[]}))
+  assert.equal(current.game.stage,1)
+  assert.ok(!('blindTopic' in current.game.current))
+})
+
+test('private host plan permits 11 themed rounds, keeps future topics and the queue out of archives',async()=>{
+  const {send,join}=fixture()
+  const {game}=await join()
+  const rules={rounds:[0,11,0,0,0,0],memorySize:14,memorySeconds:15,shots:1,speeds:[0]}
+  const review={rules,blindTopics:Array.from({length:11},(_,i)=>i)}
+  await send(action(owner,game,{type:'configure',review}))
+  const guestPlan=await send({...guest,op:'sync'})
+  assert.doesNotMatch(JSON.stringify(guestPlan),/blindTopic|blindQueue|review/)
+  await send(action(owner,game,{type:'ready',lots:[]}))
+  let current=await send(action(guest,game,{type:'ready',lots:[]}))
+  const first=current.game.current.blindTopic
+  assert.ok(first)
+  for(const who of [owner,guest]){
+    await send(action(who,current.game,{type:'stroke',stroke:{width:9,color:'#ff6400',points:[[0,0]]}}))
+    current=await send(action(who,current.game,{type:'submit'}))
+  }
+  for(const who of [owner,guest])current=await send(action(who,current.game,{type:'ready'}))
+  const second=current.game.current.blindTopic
+  assert.ok(second&&second!==first)
+  const saved=await send({...reader,startAt:game.startAt})
+  assert.equal(saved.game.history[0].blindTopic,first)
+  assert.ok(!JSON.stringify(saved).includes(second))
+  assert.doesNotMatch(JSON.stringify(saved),/blindTopics|blindQueue|review/)
 })
 
 test('configure-only body limit, photo version hints, immutable history deltas and no personal bytes in archive',async()=>{
@@ -581,24 +633,25 @@ test('configure-only body limit, photo version hints, immutable history deltas a
   const plan={...privatePlan,things:catalog().things.flatMap((x,i)=>x.startsWith('pic')?[i]:[])}
   const cfg=review=>action(owner,game,{type:'configure',review})
   const large=cfg(plan)
-  assert.ok(Buffer.byteLength(JSON.stringify(large))>32768)
+  assert.ok(Buffer.byteLength(JSON.stringify(large))>150000)
   await send({...large,action:{...large.action,type:'ready'}},413)
-  await send({...large,pad:'x'.repeat(150000)},413)
+  await send({...large,pad:'x'.repeat(360000)},413)
+  await send(large,413,{headers:{'content-length':'360001'}})
   await send(cfg({...plan,photos:[photo+'x'.repeat(7500)]}),400)
   await send(cfg({...plan,photos:[...plan.photos,photo]}),400)
   await send(cfg({...plan,photos:['data:text/plain;base64,AA==']}),400)
   await send(cfg({...plan,customWords:[{word:'小小的愿望',hint:env.PAIR_HOST}]}),400)
   await send(cfg({...plan,customWords:[{word:env.PAIR_CODE.toLowerCase(),hint:''}]}),400)
   const configured=await send(large)
-  assert.equal(configured.game.photos.length,16)
+  assert.equal(configured.game.photos.length,40)
   assert.equal(configured.game.version,3)
   const {startAt,photoVersion}=configured.game
   assert.ok(photoVersion)
   const since={startAt,count:0,photos:photoVersion}
   const sync=hint=>send({...guest,op:'sync',since:hint})
   assert.equal((await sync(since)).game.photos,undefined)
-  assert.equal((await sync({...since,photos:'stale'})).game.photos.length,16)
-  assert.equal((await sync({...since,startAt:startAt-1})).game.photos.length,16)
+  assert.equal((await sync({...since,photos:'stale'})).game.photos.length,40)
+  assert.equal((await sync({...since,startAt:startAt-1})).game.photos.length,40)
   let current=configured
   async function move(who,body) {current=await send(action(who,current.game,body))}
   const ready=async()=>{
@@ -611,6 +664,8 @@ test('configure-only body limit, photo version hints, immutable history deltas a
   assert.equal(first.game.history.length,1)
   await ready()
   const answers=state().game.current.items
+  assert.equal(answers.length,16)
+  assert.equal(state().game.current.options.length,32)
   assert.ok(answers.every(x=>/^pic\d\d$/.test(x)))
   tick(10001)
   await move(owner,{type:'memory',answers})

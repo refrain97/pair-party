@@ -1,29 +1,29 @@
-import {rememberPhotos} from './tiles.js?v=3'
-import {newGame,catalog} from '../engine.mjs?v=3'
-import {secret,validCode,cleanCode,showCode} from './wire.js?v=3'
+import {rememberPhotos} from './tiles.js?v=4'
+import {newGame,catalog} from '../engine.mjs?v=4'
+import {secret,validCode,cleanCode,showCode} from './wire.js?v=4'
 import {QR} from './vendor.js'
-import {Session,nameOf,API} from './session.js?v=3'
+import {Session,nameOf,API} from './session.js?v=4'
 import {art,face,booth} from './art.js'
 import {icon} from './icons.js'
-import {query,roomBy,saveRoom,reels,saveReel} from './db.js?v=3'
-import {renderPlay,destroyPlay} from './play.js?v=3'
-import {renderArchive,destroyArchive} from './archive.js?v=3'
-import {saveBackup,listBackups,loadBackup,verifyBackup,archiveOnly} from './backup.js?v=3'
-import {reviewDialog,readReview} from './review.js?v=3.1'
-import {renderLots,destroyLots} from './lots.js?v=3'
-import {direct} from './direct.js?v=3'
+import {query,roomBy,saveRoom,reels,saveReel} from './db.js?v=4'
+import {renderPlay,destroyPlay} from './play.js?v=4'
+import {renderArchive,destroyArchive} from './archive.js?v=4'
+import {saveBackup,listBackups,loadBackup,verifyBackup,archiveOnly} from './backup.js?v=4'
+import {reviewDialog,readReview} from './review.js?v=4'
+import {renderLots,destroyLots} from './lots.js?v=4'
+import {direct} from './direct.js?v=4'
 const $=id=>document.getElementById(id)
 const on=(id,fn)=>{if($(id))$(id).onclick=fn}
 const esc=v=>String(v??'').replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]))
-const stages=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
-const tints=['#ffd9a7','#ffc9cd','#b0eada','#ffdf7d','#c6d7ff','#ffbb94']
 const exclusive=location.pathname.endsWith('/private.html')
+const stages=['你画我猜',exclusive?'主题盲画':'盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
+const tints=['#ffd9a7','#ffc9cd','#b0eada','#ffdf7d','#c6d7ff','#ffbb94']
 const resumeKey=exclusive?'pairPersonalResume':'pairResume'
-const captions=['默认 10 题','不看画布','时长可调','逐球选速度','12 个场景','互拍约定']
+const captions=['默认 10 题',exclusive?'11 个主题':'不看画布',exclusive?'最多记 16 张':'时长可调','逐球选速度','12 个场景','互拍约定']
 const details=[
  '画手轮换，默认 10 题，最多 20 题。只有画手能看到答案。猜对各得 10 枚，跳过或试满 20 次各得 3 枚。可以勾选题目，也可以自己写词和提示。',
- '各自在屏幕上给对方画像，画笔落下后墨迹藏起来。都交卷后一起揭晓，每人得 15 枚金币。可连玩 3 轮。',
- '每轮记住 4 至 12 张卡，从两倍数量中找回它们。记忆时间可设 10、15、20 或 30 秒。保底 4 枚，每记对一张再得 2 枚。'+(exclusive?'房主登录后可以导入新疆九日的实拍卡。':''),
+ exclusive?'从 11 个主题里选 1 至 11 轮。选了肖像就先画彼此，其他主题两人画同一题，每轮不重复。落笔后墨迹藏起来，一起揭晓后各得 15 枚金币。':'各自在屏幕上给对方画像，画笔落下后墨迹藏起来。都交卷后一起揭晓，每人得 15 枚金币。可连玩 3 轮。',
+ '每轮记住 4 至 '+(exclusive?16:12)+' 张卡，从两倍数量中找回它们。记忆时间可设 10、15、20 或 30 秒。保底 4 枚，每记对一张再得 2 枚。'+(exclusive?'房主登录后可选 40 张新疆实拍，挑战 15 秒记住 16 张。':''),
  '每人每轮可投 1 至 10 球。指针转向篮筐时投球。每轮保底 5 枚，每球可分别选速度，慢速命中加 3 枚，常速 5 枚，快速 8 枚。',
  '从 12 个案件中选出想玩的场景和问题。分开答题，再一起核对。每人保底 6 枚，按一致比例再得最多 18 枚。',
  '开场各写 1 至 5 件愿意兑现的拍品，也可选用灵感。最后逐件揭晓。作者写底价，只有对方能竞拍。达到底价即成交，按买家的出价扣币。买家出 0 表示放弃。']
@@ -71,7 +71,7 @@ async function openReview(){
   if(dlg.open)close()
   if(exclusive&&s?.tag){
     reviewLoading=true
-    modal('专属相册','<p class="note" id="albumBusy">正在取回新疆九日的 16 张实拍卡…</p>')
+    modal('专属相册','<p class="note" id="albumBusy">正在取回新疆九日的实拍卡…</p>')
     try{album=await s.album()}catch(e){toast(e.message)}
     finally{reviewLoading=false}
     if(s!==session||!dlg.open||!$('albumBusy'))return
