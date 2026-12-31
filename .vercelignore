@@ -1,0 +1,8 @@
+data/
+export/
+test/
+tools/
+.env*
+.git/
+local.mjs
+dist/

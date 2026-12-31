@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {newGame,act} from '../engine.mjs';
+import {verifyBackup,saveBackup,listBackups,loadBackup,archiveOnly} from '../public/backup.js';
+
+// Tests use only the mock transport below. This string has no real permissions.
+const token = ['github','pat','example_only'].join('_');
+const name = 'refrain97/pair-party-data';
+const base = 'https://api.github.com/repos/' + name;
+const privateRepo = {full_name:name,private:true,visibility:'private'};
+const names = ['🍯 小熊','兔兔 🐇'];
+const move = (game,side,action) => act(game,side,action,game.startAt+60000*(game.history.length+1));
+function next(g) { for(const i of [0,1]) move(g,i,{type:'ready'}); }
+function firstRound() {
+  const game=newGame(1723456789000);
+  next(game);
+  move(game,0,{type:'stroke',stroke:{color:'#ffab09',width:2,points:[[10,11],[40,33]]}});
+  move(game,1,{type:'guess',text:'笑脸 😄'});
+  move(game,0,{type:'skip'});
+  return {game,names};
+}
+function mockRepo(t,repo=privateRepo) {
+  const files=new Map();
+  const calls=[];
+  let version=0;
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    calls.push({url,options});
+    const reply=(status,body)=>new Response(JSON.stringify(body),{status});
+    if(url===base) return reply(200,repo);
+    if(url===base+'/contents/games') {
+      if(!files.size) return reply(404,{});
+      return reply(200,[...files.values(),{type:'file',path:'README.md'},{type:'dir',path:'games/1.json'}]);
+    }
+    if(!url.startsWith(base+'/contents/games/')) return reply(400,{});
+    const path=url.slice((base+'/contents/').length);
+    const old=files.get(path);
+    if(options.method==='PUT') {
+      const data=JSON.parse(options.body);
+      if(old?.sha!==data.sha) return reply(409,{});
+      files.set(path,{path,content:data.content,type:'file',encoding:'base64',sha:String(++version)});
+      return reply(old?200:201,{});
+    }
+    return old ? reply(200,old) : reply(404,{});
+  });
+  return {calls,files,writes:()=>calls.filter(c=>c.options.method==='PUT')};
+}
+
+test('read and write operations stop before touching the contents of a public or renamed repository',async t=>{
+  const repo={...privateRepo,private:false};
+  const {calls}=mockRepo(t,repo);
+  await assert.rejects(saveBackup(token,firstRound()),/私有/);
+  await assert.rejects(listBackups(token),/私有/);
+  repo.private=true;
+  repo.full_name='refrain97/pair-party';
+  await assert.rejects(loadBackup(token,'games/123.json'),/私有/);
+  await assert.rejects(verifyBackup('not-a-token'),/令牌/);
+  await assert.rejects(loadBackup(token,'games/../other.json'),/路径/);
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(c=>c.url===base && !c.options.body));
+});
+
+test('idempotent backup strips current puzzles and recursively drops extra properties',async t=>{
+  const {calls,files,writes}=mockRepo(t);
+  assert.deepEqual(await listBackups(token),[]);
+  const run=firstRound();
+  const {game}=run;
+  next(game);
+  game.current.word='NEVER-EXPORT-THIS';
+  game.history[0].guesses[0].key='NOT-IN-ARCHIVE';
+  game.history[0].strokes[0].session='DEVICE-SECRET';
+  game.history[0].token=token;
+  const firstSave=await saveBackup(token,{...run,code:'ROOM-CODE'});
+  const path='games/'+game.startAt+'.json';
+  assert.deepEqual(firstSave,{path,unchanged:false});
+  assert.equal((await saveBackup(token,run)).unchanged,true);
+  assert.equal(writes().length,1);
+  assert.deepEqual(await listBackups(token),[{path,startAt:game.startAt}]);
+  const raw=Buffer.from(files.get(path).content,'base64').toString();
+  assert.doesNotMatch(raw,/NEVER-EXPORT|NOT-IN|DEVICE-SECRET|ROOM-CODE|github_pat_|current/);
+  const restored=await loadBackup(token,path);
+  assert.deepEqual(restored.names,names);
+  assert.equal(restored.game.phase,'result');
+  assert.equal(restored.game.round,0);
+  assert.equal(restored.game.history[0].guesses[0].text,'笑脸 😄');
+  for(const {url,options} of calls) {
+    assert.ok(url.startsWith(base));
+    assert.ok(!url.includes(token));
+    assert.equal(options.redirect,'error');
+    assert.equal(options.credentials,'omit');
+    assert.equal(options.cache,'no-store');
+    assert.equal(options.headers.Authorization,'Bearer '+token);
+  }
+  game.current.word='喵星人';
+  move(game,1,{type:'skip'});
+  await saveBackup(token,run);
+  assert.equal(writes().length,2);
+  assert.equal(JSON.parse(writes()[1].options.body).sha,'1');
+  await assert.rejects(saveBackup(token,restored),/保留原备份/);
+  assert.equal(writes().length,2);
+});
+
+test('complete game survives archive projection and unsealed or credential-like fields are refused',async t=>{
+  const {writes}=mockRepo(t);
+  const run=firstRound();
+  const {game}=run;
+  next(game); move(game,1,{type:'skip'});
+  next(game);
+  for(const side of [0,1]) {
+    move(game,side,{type:'stroke',stroke:{color:'#ffffff',width:3,points:[[100,20]]}});
+    move(game,side,{type:'submit'});
+  }
+  next(game);
+  for(const side of [0,1]) act(game,side,{type:'memory',answers:game.current.items},game.current.revealUntil+1);
+  next(game);
+  for(const side of [0,1]) for(const angle of [20,90,345]) move(game,side,{type:'shoot',angle});
+  next(game);
+  for(const side of [0,1]) move(game,side,{type:'alibi',answers:[0,1,2,3,2,1]});
+  for(let n=0;n<6;n++) {
+    next(game);
+    move(game,0,{type:'bid',amount:7});
+    assert.ok(!JSON.stringify(archiveOnly(run)).includes(game.current.lot.name));
+    move(game,1,{type:'bid',amount:0});
+  }
+  next(game);
+  const {path}=await saveBackup(token,run);
+  const saved=await loadBackup(token,path);
+  assert.deepEqual(saved,archiveOnly(run));
+  assert.equal(saved.game.history.length,12);
+  assert.equal(saved.game.history.at(-1).winner,0);
+  assert.equal(saved.game.phase,'end');
+  assert.equal(saved.game.endedAt,game.endedAt);
+  await assert.rejects(saveBackup(token,{game,names:[token,'玩家二']}),/凭据/);
+  game.phase='play';
+  await assert.rejects(saveBackup(token,run),/已揭晓/);
+  assert.equal(writes().length,1);
+});
+
+test('authentication failures never echo credentials or GitHub response bodies',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>new Response(token,{status:401}));
+  await assert.rejects(verifyBackup(token),err=>!err.message.includes(token)&&/权限/.test(err.message));
+});
