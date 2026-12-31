@@ -252,8 +252,18 @@ function drawGame(s){
     flushing=true;repaint();
     try{
       while(queue.length&&!s.signal.aborted){
-        await s.ctx.send({type:'stroke',stroke:queue[0]});
-        queue.shift();
+        // Keep painting while a previous write travels across the network.
+        // Bound the batch to stay well within the cloud request size.
+        let n=0,points=0;
+        while(n<Math.min(queue.length,12) && points+queue[n].points.length<=2000){
+          points+=queue[n++].points.length;
+        }
+        const action=n>1?{type:'strokes',strokes:queue.slice(0,n)}:{type:'stroke',stroke:queue[0]};
+        const ok=await s.ctx.send(action);
+        if(!ok&&!s.signal.aborted){
+          s.ctx.toast('有笔画未同步，请检查连接后重画');
+        }
+        queue.splice(0,n);
       }
     } finally{
       flushing=false;

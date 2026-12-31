@@ -10,7 +10,7 @@ export const nameOf=n=>n.normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu,'').trim()
 const sameStep=(a,g)=>a.startAt===g.startAt&&a.stage===g.stage&&a.phase===g.phase&&a.round===g.round
 export class Session {
   constructor(room,ui){
-    this.r=room;this.ui=ui;this.status='connecting';this.pending=null;this.queue=Promise.resolve()
+    this.r=room;this.ui=ui;this.status='connecting';this.pending=null;this.queue=Promise.resolve();this.ticket=0
     this.offset=0;this.stopped=false;this.wait=new Map();this.tag='';this.wantsSync=false
     this.cloud=room.mode==='cloud'
     this.playable=false
@@ -141,6 +141,7 @@ export class Session {
   api(op,params={},force=false){
     if(this.stopped)return Promise.resolve(false)
     clearTimeout(this.timer)
+    const ticket=++this.ticket
     const run=async()=>{
       if(this.stopped)return false
       const r=this.r,b={code:r.code,side:r.side,device:r.device,op,...params}
@@ -148,7 +149,14 @@ export class Session {
       if(!force&&op==='sync')b.etag=this.tag
       try{
         const now=Date.now()
-        const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000)})
+        const post=()=>fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b),cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(14000)})
+        let res
+        try{res=await post()}catch(e){if(!b.id||this.stopped)throw e}
+        if(!res||b.id&&[429,502,503,504].includes(res.status)){
+          await new Promise(resolve=>setTimeout(resolve,res?.status===429?4200:650))
+          if(this.stopped)return false
+          res=await post()
+        }
         const reply=await res.json()
         if(this.stopped)return false
         if(!res.ok){
@@ -167,8 +175,8 @@ export class Session {
         this.status='offline';this.ui.render();if(op!=='sync')this.ui.toast('未能连上云房间，稍后再试');return false
       }finally{
         clearTimeout(this.timer)
-        if(!this.stopped&&this.status!=='denied'&&!document.hidden&&!(this.g.phase==='end'&&r.side===0)){
-          const delay=this.status==='offline'?6000:this.g.phase==='play'&&this.g.stage===0?650:this.g.phase==='lobby'?2600:1550
+        if(ticket===this.ticket&&!this.stopped&&this.status!=='denied'&&!document.hidden&&!(this.g.phase==='end'&&r.side===0)){
+          const delay=this.status==='offline'?6000:this.g.phase==='play'&&this.g.stage===0?650:this.g.phase==='lobby'?1900:1050
           this.timer=setTimeout(()=>this.api(this.tag?'sync':'join'),delay)
         }
       }

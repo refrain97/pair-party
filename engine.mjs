@@ -130,6 +130,13 @@ function lock(c, side, now) {
 }
 
 function paint(strokes, a, now) {
+  if (a.type === 'strokes') {
+    check(Array.isArray(a.strokes) && a.strokes.length > 0 && a.strokes.length <= 12, '请分批发送笔画');
+    const next = strokes.slice();
+    for (const stroke of a.strokes) paint(next, {type:'stroke',stroke}, now);
+    strokes.push(...next.slice(strokes.length));
+    return;
+  }
   if (a.type === 'undo') {strokes.pop(); return;}
   if (a.type === 'clear') {strokes.length = 0; return;}
   check(a.type === 'stroke' && a.stroke, '这支画笔还没有准备好');

@@ -33,7 +33,7 @@ function fixture() {
         conditionalReads++
         return { statusCode: 304, stream: null, blob: { etag: tag() } }
       }
-      return { statusCode: 200, stream: new Response(value).body, blob: { etag: tag() } }
+      return { statusCode: 200, stream: new Response(value).body, blob: { etag: 'W/'+tag() } }
     },
     async put(path, text, opt) {
       assert.equal(opt.addRandomSuffix, false)

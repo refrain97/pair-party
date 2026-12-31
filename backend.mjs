@@ -154,7 +154,10 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
       503, '暂时无法读取房间，请重试')
     const room = await new Response(found.stream).json()
     requireThat(room.version === 1 && room.game && room.members, 503, '房间版本不兼容')
-    return { tag: found.blob.etag, room, at: clock() }
+    // Compressed private GETs may carry W/ on the storage object's quoted
+    // MD5 ETag. The conditional upload API expects the canonical quoted tag.
+    const tag = found.blob.etag.replace(/^W\/(?="[^"]+"$)/, '')
+    return { tag, room, at: clock() }
   }
 
   async function read(force) {

@@ -128,3 +128,8 @@ dialog::backdrop{background:#2121448c;backdrop-filter:blur(3px)}
 }
 @media(max-width:359px){.poster h1{font-size:25px}.pass{padding:16px}.stub b{font-size:14px}.legend{align-items:start;flex-direction:column}.stage>.row>svg{display:none}.btn{font-size:14px}.nav .out{border:0;padding:4px;background:none}.stage h1{font-size:18px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition-duration:.01ms!important;animation-duration:.01ms!important}}
+@media(max-width:740px){.stub .art{padding:10px 0 1px}.stub .en{font-size:10px;top:5px}.stub .art svg{width:61px;height:61px}.lobby>article{grid-row:1}.lobby:has(#ready:enabled)>article,.lobby:has(.pill.on)>article,.lobby:not(:has(.qr))>article{grid-row:auto}.lobby .qr{width:150px;height:150px}.lobby:has(.qr) .pass{gap:12px}}
+canvas.qr{width:min(100%,184px)!important;height:auto!important;aspect-ratio:1}
+.lobby>*{min-width:0}
+.code{font-size:clamp(13px,3.6vw,19px);overflow-wrap:anywhere}
+@media(max-width:740px){canvas.qr{width:min(100%,164px)!important}.lobby:has(.qr) .panel{padding:16px}.lobby:has(.qr) .stack{gap:10px}}

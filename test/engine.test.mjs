@@ -196,3 +196,15 @@ test('20 incorrect guesses reveal the answer and award participation coins',()=>
   assert.equal(r.game.history[0].guesses.length,20);
   assert.equal(r.game.history[0].solved,false);
 });
+
+test('rapid pen strokes are validated and committed as one ordered batch',()=>{
+  const r=session();
+  r.start();
+  const invalid={...stroke.stroke,points:[[-2,99]]};
+  r.reject(0,{type:'strokes',strokes:[stroke.stroke,invalid]});
+  r.reject(1,{type:'strokes',strokes:[stroke.stroke]});
+  r.send(0,{type:'strokes',strokes:[stroke.stroke,{...stroke.stroke,width:15}]});
+  assert.deepEqual(r.see(1).current.strokes.map(s=>s.width),[4,15]);
+  r.send(0,{type:'undo'});
+  assert.deepEqual(r.see(0).current.strokes.map(s=>s.width),[4]);
+});
