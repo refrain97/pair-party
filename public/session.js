@@ -1,7 +1,7 @@
 import {copyState,act,newGame,view} from '../engine.mjs?v=4.1'
-import {connect,secret} from './wire.js?v=4'
-import {relay} from './relay.js?v=4'
-import {saveRoom,saveReel} from './db.js?v=4.2'
+import {connect,secret} from './wire.js?v=5'
+import {relay} from './relay.js?v=5'
+import {saveRoom,saveReel} from './db.js?v=5'
 import {archiveOnly} from './backup.js?v=4'
 
 export const API='https://pair-party-r97.vercel.app/api/room'
@@ -132,6 +132,9 @@ export class Session {
       if(this.sent===count)delete g.history
       else {g.history=g.history.slice(this.sent);g.historyFrom=this.sent}
     }
+    // A selected album is immutable for its version. Full resyncs always include it.
+    if(!all&&g.photoVersion&&this.sentGame===g.startAt&&this.sentPhotos===g.photoVersion)delete g.photos
+    this.sentPhotos=g.photoVersion
     this.net.send({type:'view',g,count,id,error,names:this.r.names,at:Date.now()})
     this.sent=count;this.sentGame=g.startAt
   }
@@ -157,6 +160,12 @@ export class Session {
         this.changed();this.push(m.id)
       }catch(e){this.push(m.id,e.message)}
     }else if(m.type==='view'){
+      if(m.g.photoVersion&&!m.g.photos){
+        if(m.g.startAt!==this.g.startAt||m.g.photoVersion!==this.g.photoVersion||!this.g.photos){
+          this.net.send({type:'pull'});return
+        }
+        m.g.photos=this.g.photos
+      }
       if(m.g.historyFrom!=null){
         if(m.g.startAt!==this.g.startAt||this.g.history.length!==m.g.historyFrom){this.net.send({type:'pull'});return}
         m.g.history=[...this.g.history,...m.g.history]

@@ -1,6 +1,7 @@
-const exclusive=globalThis.location?.pathname?.endsWith('/private.html')
+const remote=globalThis.location?.pathname?.endsWith('/together.html')
+const exclusive=remote||globalThis.location?.pathname?.endsWith('/private.html')
 const db=new Promise((resolve,reject)=>{
-  const r=indexedDB.open('pair-party:v1',2)
+  const r=indexedDB.open(remote?'pair-party:remote-v1':'pair-party:v1',2)
   r.onupgradeneeded=()=>{
     for(const k of ['rooms','reels','personal','journal','frames'])if(!r.result.objectStoreNames.contains(k))r.result.createObjectStore(k)
     const tx=r.transaction, cursor=tx.objectStore('rooms').openCursor()

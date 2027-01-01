@@ -1,4 +1,4 @@
-import { paintStroke, hoopSvg } from './play.js?v=4'
+import { paintStroke, hoopSvg } from './play.js?v=5'
 import { zipSync, strToU8 } from './fflate.js'
 import { archiveOnly } from './backup.js?v=4'
 import { memoryTile, tileName } from './tiles.js?v=4'

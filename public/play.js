@@ -3,7 +3,7 @@ import {memoryTile} from './tiles.js?v=4';
 // update the parts that changed, so painting, aiming and typing stay local.
 const inks = ['#24284a', '#f45642', '#eda21c', '#309b79', '#4774da', '#a45cbc'];
 const brushes = [4, 9, 18];
-const privatePage=globalThis.location?.pathname?.endsWith('/private.html');
+const privatePage=/\/(private|together)\.html$/.test(globalThis.location?.pathname);
 const stages = ['你画我猜', privatePage?'主题盲画':'盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会'];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, s => (
   {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[s]
@@ -644,7 +644,9 @@ function auction(s){
   function offer(value,key){
     if(s.busy)return;
     const task=send(s,{type:'bid',amount:value},key);
-    s.update();return task;
+    // Local hosts may have already switched to the waiting or result screen.
+    if(!s.signal.aborted)s.update();
+    return task;
   }
   on(s,'bid',()=>offer(amount.valueAsNumber,'bid'));
   on(s,'pass',()=>offer(0,'pass'));

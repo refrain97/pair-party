@@ -1,6 +1,10 @@
 // Optional transport for wire.js. Caller must opt in. Only opaque, encrypted
 // ArrayBuffers leave the game channel. Broker sessions and messages are transient.
 const brokers=['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt']
+// Optional last resort on networks that only allow HTTPS. The public trial
+// endpoint uses MQTT's published demo login, never the invitation or room key.
+// https://shiftr.io/docs/manuals/javascript/ (64 KiB max payload)
+const httpsBroker='wss://public.cloud.shiftr.io/'
 const bytes=value=>new TextEncoder().encode(value)
 const hex=arr=>Array.from(arr,b=>b.toString(16).padStart(2,'0')).join('')
 const nonce=()=>crypto.getRandomValues(new Uint8Array(8))
@@ -26,11 +30,12 @@ const frame=(type,data=[])=>{
 // no wildcard, no retained messages, no offline delivery. Parse across WS frames.
 function subscribe(url,input,output,onReady,onMessage,onClose){
   const ws=new WebSocket(url,'mqtt')
+  const trial=url===httpsBroker
   ws.binaryType='arraybuffer'
   let closed=false, ready=false, saved=new Uint8Array(0), last=Date.now()
   const enter=field(input), leave=field(output)
   const clock=setInterval(()=>{
-    if(Date.now()-last>(ready?36000:11000))return stop()
+    if(Date.now()-last>(ready?36000:trial?22000:11000))return stop()
     if(ready)ws.send(frame(0xc0))
   },12000)
   function stop(){
@@ -42,7 +47,10 @@ function subscribe(url,input,output,onReady,onMessage,onClose){
     onClose()
   }
   ws.onclose=ws.onerror=stop
-  ws.onopen=()=>ws.send(frame(0x10,copy(field('MQTT'),[4,2,0,30],field('pp-'+hex(nonce())))))
+  ws.onopen=()=>{
+    const login=trial?[field('public'),field('public')]:[]
+    ws.send(frame(0x10,copy(field('MQTT'),[4,trial?0xc2:2,0,30],field('pp-'+hex(nonce())),...login)))
+  }
   function parse(type,msg){
     last=Date.now()
     if(type===0x20){
@@ -86,36 +94,53 @@ function subscribe(url,input,output,onReady,onMessage,onClose){
 // Authenticated short-lived rendezvous. Guest advertises a random nonce;
 // host chooses one common broker, offers its nonce, then confirms the reply.
 // The first encrypted hello is delivered after both subscriptions are ready.
-export function relay({side,code,channel,status}){
+export function relay({side,code,channel,status,remote=false}){
   let stopped=false, current=null, timer=0, room, auth
+  let fallbackTimer=0, attempts=0
   const pools=new Set()
   const report=value=>{if(!stopped&&!current?.link)status(value)}
+  function scheduleFallback(){
+    if(!remote||stopped||current?.link||fallbackTimer||attempts>=3||
+      [...pools].some(p=>p.url===httpsBroker))return
+    // Give the two primary routes a head start. Stagger joins and back off
+    // when the shared demo instance is full.
+    fallbackTimer=setTimeout(()=>{
+      fallbackTimer=0
+      if(stopped||current?.link)return
+      attempts++
+      open(httpsBroker)
+    },[6500,8000,16000][attempts]+Math.random()*1000)
+  }
   function connect(){
     if(stopped || current?.link)return
     clearTimeout(timer)
+    scheduleFallback()
     for(const url of brokers)if(![...pools].some(p=>p.url===url))open(url)
   }
   function open(url){
     const src=nonce(), zero=new Uint8Array(8)
     const pool={url,remote:null,link:null,online:false}
     pools.add(pool)
-    let transport, dead=false, outgoing=Promise.resolve(), incoming=Promise.resolve()
+    let transport, goodbye, dead=false, outgoing=Promise.resolve(), incoming=Promise.resolve()
     let packetId=0, completed=0, partial=[], started=0, retry=null
     function close(){
       if(dead)return
       dead=true;pools.delete(pool)
       clearInterval(retry)
       if(current===pool)current=null
+      if(goodbye&&pool.link?.open)transport?.publish(goodbye)
       transport?.stop()
       if(pool.link)pool.link.end()
       if(stopped||current?.link)return
-      if(![...pools].some(p=>p.online))report('unavailable')
+      scheduleFallback()
+      if(!fallbackTimer&&![...pools].some(p=>p.online||p.url===httpsBroker))report('unavailable')
       clearTimeout(timer);timer=setTimeout(connect,3100)
     }
     const listeners=new Map()
     function emit(type,content){for(const fn of listeners.get(type)||[])fn(content)}
     function start(){
       if(dead||pool.link||current!==pool)return
+      clearTimeout(fallbackTimer);fallbackTimer=0;attempts=0
       const link=pool.link={
         open:true,
         on(type,fn){
@@ -130,6 +155,15 @@ export function relay({side,code,channel,status}){
         },
         close,
         end(){link.open=false;emit('close');listeners.clear()}
+      }
+      // Sign once while active. On pagehide there may be no opportunity
+      // to await Web Crypto before the browser closes its sockets.
+      if(remote){
+        const end=new Uint8Array(head)
+        end[0]=6;end[1]=side;end.set(src,2);end.set(pool.remote,10)
+        crypto.subtle.sign('HMAC',auth,end).then(sig=>{
+          goodbye=copy(end,new Uint8Array(sig))
+        }).catch(()=>{})
       }
       for(const alt of [...pools])if(alt!==pool)alt.close()
       clearInterval(retry)
@@ -164,6 +198,7 @@ export function relay({side,code,channel,status}){
       if(type===2&&side===1&&!pool.link)return post(3)
       if(type===3&&side===0&&!pool.link){post(4);start();return}
       if(type===4&&side===1&&!pool.link)return start()
+      if(type===6&&remote&&pool.link?.open){goodbye=null;return close()}
       if(type!==5||!pool.link?.open)return
       const id=new DataView(msg.buffer,msg.byteOffset,msg.length).getUint32(18)
       const part=msg[22],total=msg[23]
@@ -180,7 +215,7 @@ export function relay({side,code,channel,status}){
     }
     function tick(){
       if(dead||pool.link)return
-      if(current===pool&&Date.now()-started>6500)return close()
+      if(current===pool&&Date.now()-started>(url===httpsBroker?16000:6500))return close()
       if(!current&&side===1)post(1)
       if(current===pool)post(side===0?2:3)
     }
@@ -198,5 +233,5 @@ export function relay({side,code,channel,status}){
     auth=await crypto.subtle.importKey('raw',await hash('pair/v1/relay/auth/'),{name:'HMAC',hash:'SHA-256'},false,['sign','verify'])
     connect()
   })().catch(()=>report('unavailable'))
-  return {stop(){stopped=true;clearTimeout(timer);for(const p of [...pools])p.close()}}
+  return {stop(){stopped=true;clearTimeout(timer);clearTimeout(fallbackTimer);for(const p of [...pools])p.close()}}
 }

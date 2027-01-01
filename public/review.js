@@ -4,8 +4,9 @@ import {art} from './art.js'
 import {memoryTile,validPhoto} from './tiles.js?v=4'
 
 const bank=catalog()
-const exclusive=location.pathname.endsWith('/private.html')
-const key='pair-review-v3.'+(exclusive?'private':'public')
+const remote=location.pathname.endsWith('/together.html')
+const exclusive=remote||location.pathname.endsWith('/private.html')
+const key='pair-review-v3.'+(remote?'remote':exclusive?'private':'public')
 const ids=a=>a.map((_,i)=>i)
 const range=n=>Array.from({length:n},(_,i)=>i+1)
 const plain=ids(bank.things).filter(i=>!/^xj|^pic/.test(bank.things[i]))
