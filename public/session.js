@@ -1,6 +1,6 @@
 import {copyState,act,newGame,view} from '../engine.mjs?v=4.1'
-import {connect,secret} from './wire.js?v=5'
-import {relay} from './relay.js?v=5'
+import {connect,secret} from './wire.js?v=6'
+import {relay} from './relay.js?v=6'
 import {saveRoom,saveReel} from './db.js?v=5'
 import {archiveOnly} from './backup.js?v=4'
 
@@ -123,17 +123,38 @@ export class Session {
       }catch{this.ui.toast('本轮无法归档，请检查昵称或答案')}
     }
   }
-  push(id=null,error='',all=false){
+  push(id=null,error='',all=false,since=null){
     if(!this.playable||this.r.side)return
     const g=view(this.g,1)
     // Avoid sending previous drawing rounds with every stroke.
     const count=g.history.length
+    // On a reconnect use only the partner's confirmed cache. A new channel
+    // must never assume that the previous channel delivered its last update.
+    const resume=all&&this.r.mode==='remote'&&since&&since.startAt===g.startAt
+    if(resume&&Number.isInteger(since.count)&&since.count>0&&since.count<=count&&
+        g.history[since.count-1]?.endedAt===since.endedAt){
+      g.history=g.history.slice(since.count)
+      g.historyFrom=since.count
+    }
+    if(resume&&g.photoVersion&&since.photos===g.photoVersion)delete g.photos
     if(!all&&this.sentGame===g.startAt&&this.sent<=count){
       if(this.sent===count)delete g.history
       else {g.history=g.history.slice(this.sent);g.historyFrom=this.sent}
     }
     // A selected album is immutable for its version. Full resyncs always include it.
     if(!all&&g.photoVersion&&this.sentGame===g.startAt&&this.sentPhotos===g.photoVersion)delete g.photos
+    if(this.r.mode==='remote'){
+      // A stroke is immutable after paint(). Send only newly appended ink.
+      // Replacements, undo, clear and connection changes send a new baseline.
+      const strokes=g.current?.strokes
+      const old=this.ink
+      if(strokes&&!all&&old&&sameStep(old,g)&&old.list.length>0&&
+         old.list.length<=strokes.length&&old.list.every((stroke,i)=>strokes[i]===stroke)){
+        g.current.strokeFrom=old.list.length
+        g.current.strokes=strokes.slice(old.list.length)
+      }
+      this.ink=strokes?{startAt:g.startAt,phase:g.phase,round:g.round,stage:g.stage,list:strokes.slice()}:null
+    }
     this.sentPhotos=g.photoVersion
     this.net.send({type:'view',g,count,id,error,names:this.r.names,at:Date.now()})
     this.sent=count;this.sentGame=g.startAt
@@ -150,7 +171,7 @@ export class Session {
         return
       }
       if(!this.playable)return
-      if(m.type==='pull'){this.push(null,'',true);return}
+      if(m.type==='pull'){this.push(null,'',true,m.since);return}
       if(m.type!=='act'||typeof m.id!=='string'||m.id.length>50)return
       if(r.ids.includes(m.id))return this.push(m.id)
       try{
@@ -160,6 +181,14 @@ export class Session {
         this.changed();this.push(m.id)
       }catch(e){this.push(m.id,e.message)}
     }else if(m.type==='view'){
+      const current=m.g.current
+      if(current?.strokeFrom!=null){
+        if(!sameStep(m.g,this.g)||current.strokeFrom!==this.g.current?.strokes?.length){
+          this.net.send({type:'pull'});return
+        }
+        current.strokes=[...this.g.current.strokes,...current.strokes]
+        delete current.strokeFrom
+      }
       if(m.g.photoVersion&&!m.g.photos){
         if(m.g.startAt!==this.g.startAt||m.g.photoVersion!==this.g.photoVersion||!this.g.photos){
           this.net.send({type:'pull'});return
@@ -190,7 +219,7 @@ export class Session {
     if(!this.pending)return
     if(this.cloud)return this.api('approve',{requestId:this.pending.requestId})
     this.r.names[1]=this.pending.name;this.r.partner=this.pending.device;this.pending=null
-    this.playable=true;this.status='online';this.changed();this.push(null,'',true)
+    this.playable=true;this.status='online';this.changed();this.push(null,'',true,this.resumeFrom);this.resumeFrom=null
   }
   async send(action){
     const {phase,stage,round,startAt}=this.g
@@ -203,8 +232,10 @@ export class Session {
     }
     return new Promise(resolve=>{
       const timeout=setTimeout(()=>{this.ui.toast('没有收到确认，请检查连接');this.wait.get(id)?.(false);this.refresh()},this.mode==='relay'?46000:12000)
-      this.wait.set(id,ok=>{clearTimeout(timeout);this.wait.delete(id);resolve(ok)})
-      this.net.send({type:'act',id,a})
+      this.wait.set(id,ok=>{clearTimeout(timeout);this.wait.delete(id);this.inflight?.delete(id);resolve(ok)})
+      const packet={type:'act',id,a}
+      if(this.inflight)this.inflight.set(id,packet)
+      this.net.send(packet)
     })
   }
   refresh(){

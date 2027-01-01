@@ -34,30 +34,41 @@ function subscribe(url,input,output,onReady,onMessage,onClose){
   ws.binaryType='arraybuffer'
   let closed=false, ready=false, saved=new Uint8Array(0), last=Date.now()
   const enter=field(input), leave=field(output)
+  // PINGRESP from a live socket is not proof that SUBACK ever arrived.
+  const deadline=setTimeout(stop,trial?24000:12000)
   const clock=setInterval(()=>{
-    if(Date.now()-last>(ready?36000:trial?22000:11000))return stop()
-    if(ready)ws.send(frame(0xc0))
+    if(Date.now()-last>36000)return stop()
+    if(ready)write(frame(0xc0))
   },12000)
+  function write(data){
+    if(closed)return
+    if(ws.readyState!==WebSocket.OPEN||ws.bufferedAmount>5*1024*1024)return stop()
+    try{ws.send(data)}catch{stop()}
+  }
   function stop(){
     if(closed)return
     closed=true
-    clearInterval(clock)
-    if(ws.readyState===WebSocket.OPEN)ws.send(frame(0xe0))
-    ws.close()
+    clearTimeout(deadline);clearInterval(clock)
+    ws.onopen=ws.onmessage=ws.onclose=ws.onerror=null
+    // On a network change even a socket reporting OPEN can throw on send.
+    // Always notify the owner so its route can be scheduled again.
+    try{if(ws.readyState===WebSocket.OPEN)ws.send(frame(0xe0))}catch{}
+    try{ws.close()}catch{}
     onClose()
   }
   ws.onclose=ws.onerror=stop
   ws.onopen=()=>{
     const login=trial?[field('public'),field('public')]:[]
-    ws.send(frame(0x10,copy(field('MQTT'),[4,trial?0xc2:2,0,30],field('pp-'+hex(nonce())),...login)))
+    write(frame(0x10,copy(field('MQTT'),[4,trial?0xc2:2,0,30],field('pp-'+hex(nonce())),...login)))
   }
   function parse(type,msg){
     last=Date.now()
     if(type===0x20){
       if(msg.length!==2||msg[1]!==0)return stop()
-      ws.send(frame(0x82,copy([0,1],enter,[0])))
+      write(frame(0x82,copy([0,1],enter,[0])))
     }else if(type===0x90){
-      if(msg.length!==3||msg[2]!==0)return stop()
+      if(ready||msg.length!==3||msg[0]!==0||msg[1]!==1||msg[2]!==0)return stop()
+      clearTimeout(deadline)
       ready=true;onReady()
     }else if(type===0x30&&ready&&msg.length>=enter.length+head+signature&&enter.every((v,i)=>msg[i]===v)){
       onMessage(msg.slice(enter.length))
@@ -84,63 +95,62 @@ function subscribe(url,input,output,onReady,onMessage,onClose){
     saved=data.slice(start)
   }
   return {stop,publish(packet){
-    if(!closed&&ready&&ws.readyState===WebSocket.OPEN){
-      if(ws.bufferedAmount>5*1024*1024)return stop()
-      ws.send(frame(0x30,copy(leave,packet)))
-    }
+    if(!closed&&ready)write(frame(0x30,copy(leave,packet)))
   }}
 }
 
 // Authenticated short-lived rendezvous. Guest advertises a random nonce;
 // host chooses one common broker, offers its nonce, then confirms the reply.
 // The first encrypted hello is delivered after both subscriptions are ready.
-export function relay({side,code,channel,status,remote=false}){
-  let stopped=false, current=null, timer=0, room, auth
-  let fallbackTimer=0, attempts=0
-  const pools=new Set()
+export function relay({side,code,channel,status,remote=false,onRoute,slowRoute}){
+  let stopped=false, current=null, room, auth
+  const routes=remote?[...brokers,httpsBroker]:brokers
+  const pools=new Map(), timers=new Map(), failures=new Map()
   const report=value=>{if(!stopped&&!current?.link)status(value)}
-  function scheduleFallback(){
-    if(!remote||stopped||current?.link||fallbackTimer||attempts>=3||
-      [...pools].some(p=>p.url===httpsBroker))return
-    // Give the two primary routes a head start. Stagger joins and back off
-    // when the shared demo instance is full.
-    fallbackTimer=setTimeout(()=>{
-      fallbackTimer=0
-      if(stopped||current?.link)return
-      attempts++
-      open(httpsBroker)
-    },[6500,8000,16000][attempts]+Math.random()*1000)
+  function cancelRetries(){
+    for(const timer of timers.values())clearTimeout(timer)
+    timers.clear()
   }
+  // Each broker owns its retry deadline. A flapping socket must never push
+  // another broker's retry into the future. Keep port 443 available throughout.
   function connect(){
-    if(stopped || current?.link)return
-    clearTimeout(timer)
-    scheduleFallback()
-    for(const url of brokers)if(![...pools].some(p=>p.url===url))open(url)
+    if(stopped||current?.link)return
+    for(const url of routes){
+      if(pools.has(url)||timers.has(url))continue
+      const backoff=url===httpsBroker?[6500,8000,16000,30000]:[0,3100,6200,12000]
+      const attempt=failures.get(url)||0
+      let delay=backoff[Math.min(attempt,backoff.length-1)]
+      if(slowRoute?.(url))delay=Math.max(delay,8500)
+      timers.set(url,setTimeout(()=>{
+        timers.delete(url)
+        if(!stopped&&!current?.link)open(url)
+      },delay?delay+Math.random()*900:0))
+    }
   }
   function open(url){
     const src=nonce(), zero=new Uint8Array(8)
     const pool={url,remote:null,link:null,online:false}
-    pools.add(pool)
+    pools.set(url,pool)
     let transport, goodbye, dead=false, outgoing=Promise.resolve(), incoming=Promise.resolve()
-    let packetId=0, completed=0, partial=[], started=0, retry=null
+    let packetId=0, completed=0, partial=[], started=0, retry=null, renewAt=0
     function close(){
       if(dead)return
-      dead=true;pools.delete(pool)
+      dead=true;pools.delete(url)
       clearInterval(retry)
       if(current===pool)current=null
       if(goodbye&&pool.link?.open)transport?.publish(goodbye)
       transport?.stop()
       if(pool.link)pool.link.end()
       if(stopped||current?.link)return
-      scheduleFallback()
-      if(!fallbackTimer&&![...pools].some(p=>p.online||p.url===httpsBroker))report('unavailable')
-      clearTimeout(timer);timer=setTimeout(connect,3100)
+      failures.set(url,(failures.get(url)||0)+1)
+      connect()
+      if(routes.every(u=>failures.has(u))&&![...pools.values()].some(p=>p.online))report('unavailable')
     }
     const listeners=new Map()
     function emit(type,content){for(const fn of listeners.get(type)||[])fn(content)}
     function start(){
       if(dead||pool.link||current!==pool)return
-      clearTimeout(fallbackTimer);fallbackTimer=0;attempts=0
+      cancelRetries();failures.clear()
       const link=pool.link={
         open:true,
         on(type,fn){
@@ -165,8 +175,9 @@ export function relay({side,code,channel,status,remote=false}){
           goodbye=copy(end,new Uint8Array(sig))
         }).catch(()=>{})
       }
-      for(const alt of [...pools])if(alt!==pool)alt.close()
+      for(const alt of [...pools.values()])if(alt!==pool)alt.close()
       clearInterval(retry)
+      onRoute?.(url)
       channel(link)
       if(link.open)emit('open')
     }
@@ -196,8 +207,11 @@ export function relay({side,code,channel,status,remote=false}){
       if(!pool.remote?.every((v,i)=>v===msg[2+i]))return
       if(type===1&&side===0&&!pool.link)return post(2)
       if(type===2&&side===1&&!pool.link)return post(3)
-      if(type===3&&side===0&&!pool.link){post(4);start();return}
+      if(type===3&&side===0){post(4);start();return}
       if(type===4&&side===1&&!pool.link)return start()
+      // With QoS 0 the confirmation can be lost even though the authenticated
+      // first data frame for this exact nonce pair arrived. Keep that frame.
+      if(type===5&&side===1&&!pool.link)start()
       if(type===6&&remote&&pool.link?.open){goodbye=null;return close()}
       if(type!==5||!pool.link?.open)return
       const id=new DataView(msg.buffer,msg.byteOffset,msg.length).getUint32(18)
@@ -216,14 +230,18 @@ export function relay({side,code,channel,status,remote=false}){
     function tick(){
       if(dead||pool.link)return
       if(current===pool&&Date.now()-started>(url===httpsBroker?16000:6500))return close()
+      // A broker can answer pings but silently stop forwarding a subscription.
+      // Renew idle routes separately, never interrupt an active rendezvous.
+      if(remote&&!current&&Date.now()>renewAt){failures.delete(url);return close()}
       if(!current&&side===1)post(1)
       if(current===pool)post(side===0?2:3)
     }
     pool.close=close
     try{
       transport=subscribe(url,room+side,room+(1-side),()=>{
-        pool.online=true;report('waiting')
-        tick();retry=setInterval(tick,1700)
+        renewAt=Date.now()+60000+Math.random()*20000
+        pool.online=true;retry=setInterval(tick,1700)
+        tick();report('waiting')
       },data=>{incoming=incoming.then(()=>handle(data)).catch(close)},close)
     }catch{close()}
   }
@@ -233,5 +251,5 @@ export function relay({side,code,channel,status,remote=false}){
     auth=await crypto.subtle.importKey('raw',await hash('pair/v1/relay/auth/'),{name:'HMAC',hash:'SHA-256'},false,['sign','verify'])
     connect()
   })().catch(()=>report('unavailable'))
-  return {stop(){stopped=true;clearTimeout(timer);clearTimeout(fallbackTimer);for(const p of [...pools])p.close()}}
+  return {stop(){stopped=true;cancelRetries();for(const p of [...pools.values()])p.close()}}
 }

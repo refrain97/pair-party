@@ -31,22 +31,41 @@ export async function connect({code,side,receive,status,manual=false,privateLink
   const key=await crypto.subtle.importKey('raw',await hash('pair/v1/key/'),{name:'AES-GCM'},false,['encrypt','decrypt'])
   const salt=privateLink?await hash('pair/v2/traffic/'):null
   const hostId='two-'+Array.from(new Uint8Array(await hash('pair/v1/id/')),n=>n.toString(16).padStart(2,'0')).join('').slice(0,40)
-  let peer,stopped=false,conn,attempt=0,timer,last=0,signaled=false,failed=0
+  let peer,stopped=false,conn,attempt=0,timer,last=null,signaled=false,failed=0
+  let dialing,signalAt
+  const channels=new Map()
+  const maxIdle=manual?(privateLink?20000:48000):16000
+  const idle=()=>last===null?Infinity:Math.max(0,Date.now()-last)
+  const health=()=>({open:!!conn?.open&&!stopped,idle:idle()})
+  // Some mobile transports silently set open=false or omit the close event.
+  // Always finish our own channel cleanup, independently of that event.
+  function disconnect(){channels.get(conn)?.()}
+  function reap(){
+    if(conn&&(!conn.open||idle()>maxIdle))disconnect()
+  }
   const schedule=(ms=2200)=>{
     clearTimeout(timer)
-    if(!stopped) timer=setTimeout(run,ms)
+    if(!stopped&&!manual) timer=setTimeout(run,ms)
   }
   function channel(c){
-    if(stopped||(side===0&&conn?.open&&Date.now()-last<12500)){c.close();return}
+    reap()
+    if(stopped||(side===0&&conn?.open&&idle()<12500)){c.close();return}
+    if(privateLink&&!manual&&side===1)dialing=c
     const session=secret(),peerRole=1-side
     let remote=null,tx=0,rx=0,outgoing=Promise.resolve(),incoming=Promise.resolve(),closed=false
     let offer,opening,sendKey=privateLink?null:key,receiveKey=key
-    const expire=setTimeout(()=>{if(!c.paired)drop()},manual?(privateLink?20000:45000):15000)
+    const timeout=manual?(privateLink?20000:45000):15000
+    let expire=setTimeout(drop,timeout)
+    channels.set(c,drop)
     function drop(){
       if(closed)return
       closed=true;offer=null;clearTimeout(expire)
-      if(conn===c){conn=null;status('offline')}
+      channels.delete(c)
+      if(dialing===c)dialing=null
+      const paired=conn===c
+      if(paired)conn=null
       try{c.close()}catch{}
+      if(paired&&!stopped)status('offline')
       if(!stopped&&side===1&&!conn)schedule()
     }
     function enqueue(data,packetKey){
@@ -64,8 +83,11 @@ export async function connect({code,side,receive,status,manual=false,privateLink
     }
     function post(data){enqueue(data,sendKey)}
     function begin(){
+      if(stopped||closed)return
       if(opening)return opening
       if(!privateLink)return post({type:'hello'})
+      // ICE negotiation and encrypted pairing each need their own deadline.
+      clearTimeout(expire);expire=setTimeout(drop,timeout)
       // The room key authenticates only the ephemeral greeting. The bind,
       // device identity and game traffic all use this connection's keys.
       opening=makeOffer().then(local=>{
@@ -107,8 +129,12 @@ export async function connect({code,side,receive,status,manual=false,privateLink
         }
         if(!remote||msg.source!==remote||msg.target!==session)return
         if(data.type==='bind'&&!c.paired){
-          if(conn&&conn!==c&&(privateLink||conn.open&&Date.now()-last<12500))return drop()
-          if(conn&&conn!==c)conn.close()
+          reap()
+          if(stopped||closed||!c.open)return drop()
+          if(conn&&conn!==c&&(privateLink||idle()<12500))return drop()
+          if(conn&&conn!==c)disconnect()
+          if(stopped||closed)return drop()
+          if(dialing===c)dialing=null
           clearTimeout(expire);conn=c;c.paired=true;c.post=post;failed=0
           last=Date.now();status('linked');return
         }
@@ -117,11 +143,16 @@ export async function connect({code,side,receive,status,manual=false,privateLink
         if(data.type!=='pulse')await receive(data)
       }).catch(e=>{console.warn('对局消息未处理',e.name);drop()})
     })
+    if(privateLink&&c.open)begin()
   }
   function run(){
-    if(manual||stopped||conn?.open)return
-    if(!peer||peer.destroyed||peer.disconnected){
-      const old=peer;peer=null;old?.destroy()
+    reap()
+    if(manual||stopped||conn)return
+    if(!peer||peer.destroyed||peer.disconnected||(privateLink&&!signaled&&Date.now()-signalAt>=15000)){
+      const old=peer;peer=null
+      channels.get(dialing)?.()
+      old?.destroy()
+      signalAt=Date.now()
       signaled=false;status(failed++>1?'unavailable':'connecting')
       let p
       try{p=peer=new Peer(side===0?hostId:'guest-'+secret(23),{debug:0,secure:true})}
@@ -131,29 +162,40 @@ export async function connect({code,side,receive,status,manual=false,privateLink
       p.on('disconnected',()=>{if(p===peer&&!stopped&&!conn?.open)schedule()})
       p.on('error',err=>{
         if(stopped||peer!==p||conn?.open)return
-        if(err.type==='peer-unavailable'){status('waiting');schedule(3200)}
+        if(err.type==='peer-unavailable'){
+          channels.get(dialing)?.()
+          status('waiting');schedule(3200)
+        }
         else{status(err.type==='unavailable-id'?'busy':'unavailable');schedule(4100)}
       })
       return
     }
-    if(side===1&&signaled&&Date.now()-attempt>1800){
+    if(side===1&&signaled&&!dialing){
+      const elapsed=Date.now()-attempt
+      if(elapsed>=0&&elapsed<=1800)return schedule(1850-elapsed)
       attempt=Date.now()
-      const c=peer.connect(hostId,{reliable:true,serialization:'binary'})
+      let c
+      try{c=peer.connect(hostId,{reliable:true,serialization:'binary'})}
+      catch{schedule(3200);return}
       if(!c){schedule(4000);return}
       channel(c)
     }
   }
   const clock=setInterval(()=>{
-    if(conn?.open){
-      if(Date.now()-last>(manual?(privateLink?20000:48000):16000)){conn.close();return}
-      conn.post({type:'pulse'})
-    } else if(!stopped && (!peer||peer.destroyed||peer.disconnected))run()
+    reap()
+    if(conn)conn.post({type:'pulse'})
+    else if(!stopped&&(!peer||peer.destroyed||peer.disconnected||privateLink&&!signaled))run()
   },3800)
   run()
   return {
-    send:data=>conn?.post(data),
-    kick:()=>conn?.close(), channel,
-    retry(){if(conn?.open)return;clearTimeout(timer);const p=peer;peer=null;p?.destroy();attempt=0;run()},
-    stop(){stopped=true;clearInterval(clock);clearTimeout(timer);conn?.close();peer?.destroy()}
+    ...(privateLink?{health}:{}),
+    send:data=>{reap();conn?.post(data)},
+    kick:disconnect, channel,
+    retry(){reap();if(conn||stopped)return;clearTimeout(timer);const p=peer;peer=null;p?.destroy();attempt=0;run()},
+    stop(){
+      stopped=true;clearInterval(clock);clearTimeout(timer)
+      for(const drop of [...channels.values()])drop()
+      peer?.destroy()
+    }
   }
 }

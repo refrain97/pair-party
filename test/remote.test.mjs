@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {newGame} from '../engine.mjs'
-import {connect,secret} from '../public/wire.js?v=5'
+import {connect,secret} from '../public/wire.js?v=6'
 
 // No live storage or brokers. Keep the application's approval and view handling.
 globalThis.indexedDB={open:()=>({})}
@@ -96,4 +96,73 @@ test('both private transports establish a fresh connection and deliver ordered s
       assert.deepEqual(inbox,[220000,1])
     }finally{nets.forEach(n=>n.stop())}
   }
+})
+
+test('resume transfers only missed history, and only reuses a matching album',()=>{
+  const a=player(0),b=player(1)
+  a.playable=true
+  a.g.history=[{endedAt:10}]
+  a.g.photos=['initial'];a.g.photoVersion='10'
+  a.push(null,'',true)
+  b.receive(a.out.shift())
+  a.g.history.push({endedAt:11})
+  a.receive({type:'pull',since:b.cache()})
+  const delta=a.out.shift()
+  assert.equal(delta.g.historyFrom,1)
+  assert.deepEqual(delta.g.history,[{endedAt:11}])
+  assert.equal(delta.g.photos,undefined)
+  b.receive(delta)
+  assert.deepEqual(b.g.history,a.g.history)
+  assert.deepEqual(b.g.photos,a.g.photos)
+  a.g.photos=['replacement'];a.g.photoVersion='12'
+  a.receive({type:'pull',since:{...b.cache(),endedAt:-1}})
+  const fresh=a.out.shift()
+  assert.deepEqual(fresh.g.history,a.g.history)
+  assert.deepEqual(fresh.g.photos,['replacement'])
+})
+
+test('drawing deltas survive append, undo, resync and a lost baseline',()=>{
+  const a=player(0),b=player(1)
+  a.playable=true
+  const stroke=i=>({at:i,width:2,color:'#000000',points:[[i,i]]})
+  const strokes=[stroke(1)]
+  Object.assign(a.g,{phase:'play',stage:0,current:{startedAt:1,drawer:0,strokes,guesses:[],word:'hidden'}})
+  a.push()
+  b.receive(a.out.shift())
+  assert.equal(b.g.current.word,undefined)
+  strokes.push(stroke(2))
+  a.push()
+  const delta=a.out.shift()
+  assert.equal(delta.g.current.strokeFrom,1)
+  assert.equal(delta.g.current.strokes.length,1)
+  b.receive(structuredClone(delta))
+  assert.deepEqual(b.g.current.strokes,strokes)
+  b.receive(delta)
+  assert.deepEqual(b.out.shift(),{type:'pull'})
+  strokes.pop()
+  a.push()
+  const undo=a.out.shift()
+  assert.equal(undo.g.current.strokeFrom,undefined)
+  b.receive(undo)
+  assert.deepEqual(b.g.current.strokes,strokes)
+  a.push(null,'',true,b.cache())
+  assert.deepEqual(a.out.shift().g.current.strokes,strokes)
+})
+
+test('foreground refresh leaves a pending handshake alone and re-asks for a missing first view',()=>{
+  const b=player(1)
+  b.watch=1
+  let restarts=0
+  b.start=()=>{restarts++}
+  b.refresh();b.refresh()
+  assert.equal(restarts,0)
+  b.net.health=()=>({open:true,idle:10})
+  b.chosen={net:b.net,asked:0,lastReply:Date.now()}
+  b.check()
+  assert.equal(b.out.shift().type,'ask')
+  let recovered=0
+  b.recover=()=>{recovered++}
+  b.chosen.lastReply=Date.now()-30000
+  b.check()
+  assert.equal(recovered,1)
 })

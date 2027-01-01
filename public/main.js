@@ -1,8 +1,8 @@
 import {rememberPhotos} from './tiles.js?v=4'
 import {copyState,newGame,catalog} from '../engine.mjs?v=4.1'
-import {secret,validCode,cleanCode,showCode} from './wire.js?v=5'
+import {secret,validCode,cleanCode,showCode} from './wire.js?v=6'
 import {QR} from './vendor.js'
-import {Session,nameOf} from './session.js?v=5'
+import {Session,nameOf} from './session.js?v=6'
 import {art,face,booth} from './art.js'
 import {icon} from './icons.js'
 import {query,roomBy,saveRoom,reels,saveReel,retireOldSeats} from './db.js?v=5'
@@ -41,7 +41,7 @@ const params=new URLSearchParams(location.hash.slice(1))
 const incoming=cleanCode(params.get('join')||params.get('club')||'')
 let hostKey=remote?'':params.get('owner')||''
 const oldTicket=!exclusive&&validCode(incoming)&&incoming.startsWith('PCX')
-if(!oldTicket&&(location.hash||fresh&&!wantsReview))history.replaceState({},'',location.pathname+(wantsReview?location.search:''))
+if(!oldTicket&&(location.hash||fresh&&!wantsReview))history.replaceState({},'',location.pathname+(remote?'?v=6':wantsReview?location.search:''))
 function toast(msg){
   clearTimeout(lastToast)
   if(dlg.open)dlg.append($('toast'));else document.body.append($('toast'))
@@ -154,7 +154,7 @@ function remoteHome(list,code,nick,joining){
   const hint=joining?(fixed?'已带入房号，填昵称后等房主确认。':'粘贴房主发来的邀请链接或邀请码。'):
     Remote.hasAlbum()?'已带入新疆相册。请只把搭档链接发给对方。':'建好房间后，复制搭档链接发给对方。'
   $app.innerHTML=`<section class="ticket panel"><div class="poster">
-    <div class="en">✦ &nbsp; 异地专属 · TOGETHER &nbsp; ✦</div><h1>隔空也能玩<i>！</i></h1>${booth()}</div>
+    <div class="en">✦ &nbsp; 异地专属 · 6 &nbsp; ✦</div><h1>隔空也能玩<i>！</i></h1>${booth()}</div>
     <form class="pass" id="enterForm">
     <div><h2>${title}</h2><p class="sub">${hint}</p></div>
     ${fixed?`<div class="row"><span class="pill on">${joining?'搭档':'房主'}</span><b>房号尾数 · ${esc(id.slice(-5))}</b></div>`:
@@ -300,7 +300,7 @@ function openRooms(list){
   modal('继续上次的房间',list.map((r,i)=>chip('room'+i,esc(r.names.filter(Boolean).join(' × '))+' · '+(r.mode==='cloud'?'专属房':r.code.slice(-5)),r.mode==='cloud'?'cloud':'ticket','ghost')).join(''))
   list.forEach((r,i)=>on('room'+i,()=>{close();enter(r)}))
 }
-const invitation=r=>location.origin+location.pathname+'?seat=guest#join='+r.code
+const invitation=r=>location.origin+location.pathname+(r.mode==='remote'?'?seat=guest&v=6':'?seat=guest')+'#join='+r.code
 // The room may already have a partner from a previous game. Keep the
 // invitation accessible even when the waiting room is no longer shown.
 function renderHostInvite(s){
@@ -351,14 +351,14 @@ function settings(){
   const s=session
   if(!s)return guide()
   if(remote){
-    modal('异地房间',`<p class="note">房号尾数 ${esc(s.r.code.slice(-5))} · ${s.mode==='relay'?'加密中转':s.mode==='p2p'?'手机直连':'自动选线'} · ${labels[s.status]}</p>
-      <p class="note">保持两边页面在前台。掉线会自动重试，也可以手动重连。回忆保存在本机浏览器。</p>
+    modal('异地房间',`<p class="note">房号尾数 ${esc(s.r.code.slice(-5))} · ${s.line} · ${labels[s.status]} · 异地版 6</p>
+      <p class="note">掉线会自动换线，手动重连也会保留进度。两边请用同一版本，每台手机只开一页。</p>
       ${!s.r.side&&!$('qr')?invitePanel():''}
       ${chip('retry','重新连接','refresh-cw','sun')}
       ${chip('rules','入场指南','circle-question-mark','ghost')}
       <button class="mini" id="leave">退出并保留本机记录</button>`)
     bindInvite();on('rules',guide);on('leave',()=>leave())
-    on('retry',()=>{close();s.start()})
+    on('retry',()=>{close();s.chosen?s.recover('正在切换线路，进度已保留。'):s.start()})
     return
   }
   modal('房间设置',`<p class="note">${s.quick?'临时云房 · 24 小时':s.cloud?'专属云房间 · 私有存档':s.mode==='relay'?'临时房 · 加密中转':s.mode==='direct'?'临时房 · 同场直连':'临时房 · 设备直连'} · ${labels[s.status]}</p>
@@ -383,7 +383,7 @@ function enter(r,fromHostTicket=false){
   if(session)session.stop()
   if(r.mode==='dual'&&r.code.startsWith('P2')&&r.game.phase==='lobby'&&!r.names[1-r.side]&&!r.partner)r.mode='quick'
   try{if(remote)sessionStorage.removeItem('pair-remote-entry');sessionStorage.setItem(resumeKey,r.code)}catch{toast('请保持当前页面打开，浏览器未允许存档')}
-  if(r.mode!=='cloud'&&(!r.side||r.mode!=='quick'))saveRoom(r).catch(()=>toast('本机无法自动存档'))
+  if(!remote&&r.mode!=='cloud'&&(!r.side||r.mode!=='quick'))saveRoom(r).catch(()=>toast('本机无法自动存档'))
   const Connection=remote?Remote.RemoteSession:Session
   const s=session=new Connection(r,{render,toast,linked:()=>{if($('direct'))close()},archived:async item=>{
     if(token)try{await saveBackup(token,item);toast('已备份至 GitHub 私库')}catch(e){toast(e.message)}
@@ -402,6 +402,18 @@ let framesVersion=''
 function render(){
   if(screen!=='game'||!session)return
   const s=session,r=s.r,g=s.game()
+  if(remote&&s.displaced){
+    destroyPlay();destroyLots();mast()
+    if(dlg.open)close()
+    $('hostInvite')?.remove()
+    $('request').replaceChildren()
+    $('room').inert=false
+    $('room').innerHTML=`<section class="panel plan-wait stack center"><h2>已在另一页继续</h2>
+      <p class="note">为防止两个页面抢同一个席位，这一页已暂停。可以放心关闭。</p>
+      ${chip('takeSeat','在这一页接着玩','refresh-cw','sun')}</section>`
+    on('takeSeat',async()=>{const saved=await roomBy(r.code).catch(()=>null);if(s===session)enter(saved||r)})
+    return
+  }
   if(replacementTicket&&s.tag&&s.status!=='denied'&&incoming===r.code){
     replacementTicket=false
     retireOldSeats(r.code).catch(()=>toast('新房已连接，旧席位仍留在本机'))
@@ -455,10 +467,17 @@ function render(){
   }else if((!s.playable||s.status==='offline')&&(g.phase!=='lobby'||s.playable)){
     req.innerHTML=`<div class="wide">${esc(s.error||'正在等搭档重新连接 · 进度已保留')}</div>${chip('fix','连接设置','settings','small')}`;on('fix',settings)
   }else req.innerHTML=''
+  if(remote)room.inert=false
   if(remote&&!s.playable&&g.phase!=='lobby'){
+    // Keep local input, drawing queue and the current canvas during a brief
+    // outage. The authoritative snapshot decides whether to advance.
+    if($('arena')&&s.status!=='denied'){
+      room.inert=true
+      return
+    }
     destroyPlay();destroyLots()
     room.innerHTML=`<section class="panel plan-wait stack center"><h2>${s.pending?'请核对搭档昵称':'等待双方回到房间'}</h2>
-      <p class="note">房号尾数 ${esc(r.code.slice(-5))} · 两边都连上后继续本局。</p>${chip('accessSettings','连接设置','settings','small')}</section>`
+      <p class="note">房号尾数 ${esc(r.code.slice(-5))} · 异地版 6。两边连上后继续本局。</p>${chip('accessSettings','连接设置','settings','small')}</section>`
     on('accessSettings',settings);return
   }
   if(g.phase==='lobby'){
@@ -483,7 +502,7 @@ function render(){
     const hint=s.error||(trouble?'请检查网络，或打开连接设置重试。':host?
       (s.pending?'请在上方核对昵称，点「确认入场」。':invite?remote?'请把搭档链接发给对方。对方填好昵称、申请入场后，在这里确认。':'只需一人建房。让搭档扫码后填昵称，点「申请入场」。':'连接成功后会出现二维码，请保持页面打开。'):
       joined?'等房主点「确认入场」，两边就会自动进入开场准备。':'请保持页面打开。两台设备的房号尾数应该相同。')
-    const kind=remote?'异地房':s.quick?'临时云房':s.cloud?'专属云房':s.mode==='relay'?'加密中转':s.mode==='direct'?'同场直连':'直连房'
+    const kind=remote?'异地版 6':s.quick?'临时云房':s.cloud?'专属云房':s.mode==='relay'?'加密中转':s.mode==='direct'?'同场直连':'直连房'
     const seats=r.names.map((name,i)=>`<div class="player">${name?face(i,70):'<div style="opacity:.36">'+face(i,70)+'</div>'}<b>${esc(name||(i?s.pending?.name||'待邀请':'房主'))}</b><span class="pill ${r.side===i?'on':''}">${i?'搭档':'房主'}${i===r.side?' · 我':''}</span></div>`)
     room.innerHTML=`<section class="lobby"><div class="stack"><article class="panel stack">
     <div class="line"><h2>${title}</h2><span class="pill">${kind} · ${esc(r.code.slice(-5))}</span></div>
@@ -584,7 +603,7 @@ function git(run){
 }
 async function boot(){
   if(remote){
-    Remote=await import('./remote.js?v=5')
+    Remote=await import('./remote.js?v=6')
     const ticket=cleanCode(params.get('host')||'')
     if(!incoming&&!guestEntry&&validCode(ticket)&&ticket.startsWith('PR'))ownerCode=ticket
     try{Remote.unlock(!incoming&&!guestEntry?params.get('album'):'')}catch(e){toast(e.message)}
@@ -611,6 +630,7 @@ async function boot(){
 }
 function resumeConnection(){
   if(!document.hidden&&session){
+    if(remote&&session.stopped)return
     if(session.cloud&&(!session.tag||session.status==='denied'))session.api('join')
     else session.refresh()
   }
