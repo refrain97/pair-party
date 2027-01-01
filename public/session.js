@@ -1,8 +1,8 @@
-import {copyState,act,newGame,view} from '../engine.mjs?v=4.1'
+import {copyState,act,newGame,view} from '../engine.mjs?v=7'
 import {connect,secret} from './wire.js?v=6'
 import {relay} from './relay.js?v=6'
 import {saveRoom,saveReel} from './db.js?v=5'
-import {archiveOnly} from './backup.js?v=4'
+import {archiveOnly} from './backup.js?v=7'
 
 export const API='https://pair-party-r97.vercel.app/api/room'
 // Both origins are production domains of the same project and use the same store.
@@ -181,27 +181,35 @@ export class Session {
         this.changed();this.push(m.id)
       }catch(e){this.push(m.id,e.message)}
     }else if(m.type==='view'){
+      // A valid receipt still counts if the delta needs a new baseline.
+      const repair=()=>{
+        if(m.id&&this.wait.has(m.id)){
+          this.receipts??=new Map()
+          this.receipts.set(m.id,m.error||'')
+        }
+        this.net.send({type:'pull'})
+      }
       const current=m.g.current
       if(current?.strokeFrom!=null){
         if(!sameStep(m.g,this.g)||current.strokeFrom!==this.g.current?.strokes?.length){
-          this.net.send({type:'pull'});return
+          repair();return
         }
         current.strokes=[...this.g.current.strokes,...current.strokes]
         delete current.strokeFrom
       }
       if(m.g.photoVersion&&!m.g.photos){
         if(m.g.startAt!==this.g.startAt||m.g.photoVersion!==this.g.photoVersion||!this.g.photos){
-          this.net.send({type:'pull'});return
+          repair();return
         }
         m.g.photos=this.g.photos
       }
       if(m.g.historyFrom!=null){
-        if(m.g.startAt!==this.g.startAt||this.g.history.length!==m.g.historyFrom){this.net.send({type:'pull'});return}
+        if(m.g.startAt!==this.g.startAt||this.g.history.length!==m.g.historyFrom){repair();return}
         m.g.history=[...this.g.history,...m.g.history]
         delete m.g.historyFrom
       }
       if(!m.g.history){
-        if(m.g.startAt!==this.g.startAt||this.g.history.length!==m.count){this.net.send({type:'pull'});return}
+        if(m.g.startAt!==this.g.startAt||this.g.history.length!==m.count){repair();return}
         m.g.history=this.g.history
       }
       this.offset=m.at-Date.now()
@@ -209,6 +217,13 @@ export class Session {
       this.changed()
       if(m.error)this.ui.toast(m.error)
       this.wait.get(m.id)?.(!m.error)
+      if(this.receipts?.size){
+        for(const [id,error] of this.receipts){
+          if(error&&this.wait.has(id))this.ui.toast(error)
+          this.wait.get(id)?.(!error)
+        }
+        this.receipts.clear()
+      }
     }
   }
   changed(){
@@ -231,9 +246,27 @@ export class Session {
       catch(e){this.ui.toast(e.message);return false}
     }
     return new Promise(resolve=>{
-      const timeout=setTimeout(()=>{this.ui.toast('没有收到确认，请检查连接');this.wait.get(id)?.(false);this.refresh()},this.mode==='relay'?46000:12000)
-      this.wait.set(id,ok=>{clearTimeout(timeout);this.wait.delete(id);this.inflight?.delete(id);resolve(ok)})
       const packet={type:'act',id,a}
+      let timer,attempts=0
+      const expire=()=>{
+        if(!this.wait.has(id))return
+        if(!this.inflight||this.stopped){
+          this.ui.toast('没有收到确认，请检查连接')
+          this.wait.get(id)?.(false);this.refresh();return
+        }
+        // Unlike the old 12 s timer, this outlives the link's own 16–20 s
+        // heartbeat. A suspended tab must not consume a pending operation.
+        if(this.playable&&this.net){
+          if(++attempts>=2){attempts=0;this.recover('正在换线路，未确认的操作会自动补发。')}
+          else this.net.send(packet)
+        }
+        if(this.wait.has(id))timer=setTimeout(expire,12000)
+      }
+      timer=setTimeout(expire,this.inflight?12000:this.mode==='relay'?46000:12000)
+      this.wait.set(id,ok=>{
+        clearTimeout(timer);this.wait.delete(id);this.inflight?.delete(id)
+        this.receipts?.delete(id);resolve(ok)
+      })
       if(this.inflight)this.inflight.set(id,packet)
       this.net.send(packet)
     })

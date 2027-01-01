@@ -1,0 +1,52 @@
+/* Extra games in the remote room */
+.extra-game{max-width:650px;margin-inline:auto;text-align:center}
+.extra-art{width:max-content;margin:4px auto 10px;transform:rotate(-4deg)}
+.extra-game h2,.extra-result h3{font-size:clamp(20px,4vw,26px);text-wrap:balance;line-height:1.35;overflow-wrap:anywhere}
+.extra-game>.pg-tip{margin:10px auto;color:#605e70}
+.extra-game .extra-score{font-size:13px;line-height:1.7;color:#666477;margin:14px auto 0}
+.extra-game>.btn{min-height:49px;width:100%}
+.extra-scale{margin:16px auto;padding:16px 14px 12px;border:var(--line);border-radius:17px;background:#ffefca}
+.extra-scale output{font-weight:950;font-size:38px;font-variant-numeric:tabular-nums}
+.extra-scale input{display:block;width:100%;height:46px;appearance:none;-webkit-appearance:none;cursor:pointer;margin:0;background:linear-gradient(to right,var(--red) 0 var(--value),#fff var(--value) 100%) center/100% 10px no-repeat;touch-action:pan-y;box-shadow:none;border:0;padding:0}
+.extra-scale input::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:35px;height:35px;border-radius:50%;background:var(--yellow);border:3px solid var(--ink);box-shadow:0 2px var(--ink)}
+.extra-scale input::-moz-range-thumb{width:31px;height:31px;border-radius:50%;background:var(--yellow);border:3px solid var(--ink)}
+.extra-ends,.extra-nudge{display:flex;justify-content:space-between;gap:12px;font-size:14px;font-weight:800}
+.extra-ends span:first-child{text-align:left}.extra-ends span:last-child{text-align:right}
+.extra-nudge{margin-top:10px;justify-content:center}.extra-nudge button{background:var(--white);width:72px;min-height:40px}
+.extra-answer{text-align:left;margin:24px 0 20px}.extra-answer input{font-size:19px;min-width:0}
+.extra-clock{display:flex;flex-direction:column;align-items:center;justify-content:center;width:clamp(134px,24svh,210px);max-width:100%;aspect-ratio:1;border:3px solid var(--ink);border-radius:50%;margin:19px auto 25px;background:var(--white);box-shadow:inset 0 0 0 10px #a7e0ce,3px 4px var(--ink)}
+.extra-clock strong{font-size:clamp(27px,5.5svh,39px);font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.extra-clock small{font-weight:750}.extra-clock.ticking{box-shadow:inset 0 0 0 10px var(--yellow),3px 4px var(--ink);background:#fff6d9}
+.extra-result{text-align:center;margin:16px auto}.extra-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px auto}
+.extra-pair div{display:grid;place-items:center;gap:7px;padding:15px 6px;background:#ffd7c5;border:var(--line);border-radius:16px;overflow-wrap:anywhere}
+.extra-pair div+div{background:#bbecdd}.extra-pair b,.extra-pair small{max-width:100%;overflow-wrap:anywhere}
+.extra-pair b{font-size:clamp(17px,4vw,23px)}.extra-pair small{font-size:13px;font-weight:700}
+.extra-ruler{height:10px;background:var(--white);border:2px solid;border-radius:8px;margin:28px 14px;position:relative}
+.extra-ruler i{position:absolute;top:-17px;width:16px;height:23px;transform:translateX(-50%);background:var(--red);border:2px solid var(--ink);border-radius:11px 11px 3px 3px}
+.extra-ruler .pin-1{top:0;transform:translateX(-50%) rotate(180deg);background:var(--mint)}
+.new-mark{background:#ffdb7e;color:var(--ink);border-radius:5px;font-size:11px;font-weight:900;padding:1px 5px}
+.plan-intro button[data-preset="fresh"]{background:#d8d5ff}
+.rev-extra{width:100%;margin-top:5px}
+.rev-extra summary{font-size:14px;color:#244c79;font-weight:800;cursor:pointer;padding:9px 0}
+.extra-pool{display:grid;grid-template-columns:1fr;gap:6px}
+.extra-pool label{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;background:#fff;border:1px solid #aaa6bd;cursor:pointer;text-align:left;font-size:14px;line-height:1.5;min-height:42px}
+.extra-pool label:has(:checked){background:#edf9f5;border-color:#529f87}
+.extra-pool small{display:block;color:#556374}
+.extra-pool input{width:20px;height:20px;flex-shrink:0;accent-color:#23715f}
+@media(min-width:741px){.schedule.wide-deck{grid-template-columns:repeat(3,1fr)}.wide-deck .stub{display:grid;grid-template-columns:44% 1fr;align-items:center;text-align:left;padding-bottom:0}.wide-deck .stub .art{grid-row:span 2;margin:0 14px 0 0;border-bottom:0;border-right:2px dashed var(--ink);min-height:102px}.wide-deck .stub b{align-self:end}.wide-deck .stub small{align-self:start}}
+@media(max-width:430px){.plan-card .plan-row>.new-mark,.plan-card .new-mark{display:none}.extra-art svg{width:62px;height:auto}.extra-game .pg-tip{font-size:13px}.extra-pair{gap:7px}}
+@media(max-height:490px) and (orientation:landscape){.extra-art{display:none}.extra-clock{width:118px;margin:12px auto}.extra-score{font-size:12px}}
+.awake-option{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:12px;background:#f5f1e8;border-radius:12px}
+.awake-option small{display:block;font-size:12px;color:#68677a;margin-top:4px}
+.awake-option [aria-pressed=true]{background:#b7ecda}
+@media(max-width:440px){
+ .rev-bottom .line>#saveReview{width:100%;min-height:46px}
+ .rev-extra summary{min-height:42px}
+ .rev-extra .item-switch button,.plan-intro button{min-height:38px}
+ .plan-row select{font-size:16px;min-height:40px}
+}
+@media(max-width:350px){
+ .mast:has(#network) .brand{font-size:0;gap:0}.mast:has(#network) .brand img{width:31px}
+ .shortlist .row{font-size:12px;padding-inline:5px}
+ .plan-intro span{gap:5px}.plan-intro button{font-size:12px;padding-inline:6px}
+}

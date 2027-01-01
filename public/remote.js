@@ -1,4 +1,4 @@
-import {Session} from './session.js?v=6'
+import {Session} from './session.js?v=7'
 import {connect,secret} from './wire.js?v=6'
 import {relay} from './relay.js?v=6'
 import {validPhoto} from './tiles.js?v=4'
@@ -79,6 +79,7 @@ export class RemoteSession extends Session {
     this.tag=room.side?'':'local'
     this.paths=new Set()
     this.inflight=new Map()
+    this.partnerVersion=6
     this.mode='auto'
     this.cooldown=new Map()
   }
@@ -161,7 +162,7 @@ export class RemoteSession extends Session {
   }
   ask(path){
     path.asked=Date.now()
-    path.net.send({type:'ask',device:this.r.device,name:this.r.names[1],since:this.cache()})
+    path.net.send({type:'ask',version:7,device:this.r.device,name:this.r.names[1],since:this.cache()})
   }
   check(){
     if(!this.owns())return
@@ -173,7 +174,7 @@ export class RemoteSession extends Session {
         if(this.r.side&&p.status==='linked'&&now-p.asked>4400)this.ask(p)
       }
       if(now-this.openedAt>18000&&!this.error&&(this.r.side||this.r.partner||this.status!=='waiting')){
-        this.error='正在寻找另一台手机。请确认两边都是异地版 6，房号尾数一致，旧游戏页已关闭。'
+        this.error='正在寻找另一台手机。请确认两边都是异地版 7，房号尾数一致，旧游戏页已关闭。'
         this.ui.render()
       }
       return
@@ -228,12 +229,19 @@ export class RemoteSession extends Session {
           return
         }
         if(this.pending&&m.device!==this.pending.device)return
+        this.partnerVersion=m.version===7?7:6
+        if(this.partnerVersion<7&&this.g.rules?.rounds.length>6){
+          this.error='搭档正在使用旧版。请从设置复制新版邀请，让对方打开新版后继续。'
+          this.ui.render()
+          return
+        }
         this.resumeFrom=this.r.partner===m.device?m.since:null
         this.net.send({type:'pending'})
         if(this.pending)return
       }
       if(side&&m.type==='dismissed'){
         this.reset()
+        for(const cb of this.wait.values())cb(false)
         this.status='denied'
         this.error='房主已取消申请。请确认邀请后再试。'
         return this.ui.render()

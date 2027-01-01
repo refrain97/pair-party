@@ -1,6 +1,6 @@
-import {copyState,catalog,checkPlan} from '../engine.mjs?v=4.1'
+import {copyState,catalog,checkPlan,stageOrder} from '../engine.mjs?v=7'
 import {icon} from './icons.js'
-import {art} from './art.js'
+import {art} from './art.js?v=7'
 import {memoryTile,validPhoto} from './tiles.js?v=4'
 
 const bank=catalog()
@@ -15,6 +15,11 @@ const personal=ids(bank.things).filter(i=>/^pic/.test(bank.things[i]))
 const names=['你画我猜',exclusive?'主题盲画':'盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
 const units=['题','轮','轮','轮','案','件 / 人']
 const sizes=[20,exclusive?bank.blindTopics.length:3,5,3,bank.cases.length,5]
+if(remote){
+ names.push('默契刻度','同词挑战','心跳停表')
+ units.push('轮','轮','轮')
+ sizes.push(...bank.extra.map(pool=>pool.length))
+}
 const sections=['plan','words','things','cases']
 const titles=['游戏安排','画题库','记忆橱窗','同伙口供']
 if(exclusive){
@@ -34,6 +39,10 @@ const parseWords=s=>s.split(/\r?\n/).filter(x=>x.trim()).map(line=>{
 })
 function forServer(state,photos){
  const out=copyState(state)
+ if(!out.rules.rounds.slice(6).some(Boolean)){
+  out.rules.rounds.length=6
+  delete out.extra
+ }
  const selected=personal.filter(i=>out.things.includes(i))
  out.things=out.things.filter(i=>!personal.includes(i))
  if(selected.length&&out.rules.rounds[2]){
@@ -85,7 +94,10 @@ function uniqueWords(s){
 }
 function customCheck(s){
  const r=s.rules,n=r.rounds
- if(!n.slice(0,5).some(Boolean))return '至少选一个能赚金币的游戏。'
+ if(!n.some((num,i)=>i!==5&&num))return '至少选一个能赚金币的游戏。'
+ if(remote)for(const [i,items] of s.extra.entries()){
+  if(n[i+6]>items.length)return names[i+6]+'还差 '+(n[i+6]-items.length)+' 道题，请补选或调少轮数。'
+ }
  if(n[0]&&s.words.length+s.customWords.length<n[0])return '画题少了 '+(n[0]-s.words.length-s.customWords.length)+' 个，请补选或减少题数。'
  if(n[0]){
   const {conflict,seen}=uniqueWords(s)
@@ -104,6 +116,10 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
  const prior=initial||readReview()
  const state=copyState((!exclusive&&transferValue())||prior||defaults())
  const r=state.rules,n=r.rounds
+ if(remote){
+  while(n.length<9)n.push(0)
+  state.extra??=bank.extra.map(ids)
+ }
  if(exclusive&&!Array.isArray(state.blindTopics)){
   state.blindTopics=ids(bank.blindTopics)
   // Upgrade the old full-album preset only. Keep edited subsets and live plans intact.
@@ -144,7 +160,7 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
   })
   const issue=customCheck(state)
   const status=get('revStatus')
-  status.textContent=issue|| (tab==='words'&&n[0]===amount()?'画题全部入选，开局打乱顺序。':live?'确认后两人同步进入开场准备。':'保存在本浏览器，由房主带入游戏。')
+  status.textContent=issue|| (remote&&tab==='plan'?`${n.filter(Boolean).length} 关 · ${n.reduce((sum,k)=>sum+k,0)} 轮${n[5]?' · 每人准备 '+n[5]/2+' 件拍品':' · 不开拍卖会'}`:tab==='words'&&n[0]===amount()?'画题全部入选，开局打乱顺序。':live?'确认后两人同步进入开场准备。':'保存在本浏览器，由房主带入游戏。')
   status.classList.toggle('error',!!issue)
   get('saveReview').disabled=busy||!!issue
   get('transfer').disabled=busy||!!issue
@@ -164,6 +180,15 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
  }
  const speedOptions=()=>['慢速 · 3 枚','常速 · 5 枚','快速 · 8 枚'].map((name,i)=>`<label class="speed-pick"><input type="checkbox" data-speed-option="${i}" ${r.speeds.includes(i)?'checked':''}>${name}</label>`).join('')
  const memoryOptions=()=>`<div class="plan-row">${pick('每轮记','data-rule="memorySize"',exclusive?[4,6,8,10,12,14,16]:[4,6,8,10,12],r.memorySize,'张')}${pick('时间','data-rule="memorySeconds"',[10,15,20,30],r.memorySeconds,'秒')}</div>`
+ function extraPicker(i){
+  if(!remote)return ''
+  const list=bank.extra[i],chosen=state.extra[i],unit=i===2?'目标':'题目'
+  return `<details class="rev-extra" data-picker="${i}">
+    <summary>挑选${unit} · <span>${chosen.length}</span> / ${list.length}</summary>
+    <div class="item-switch"><button data-pool="${i}" data-all="1">全选</button><button data-pool="${i}" data-all="0">清空重选</button></div>
+    <div class="extra-pool">${list.map((q,k)=>`<label><input type="checkbox" data-extra="${i}" data-item="${k}" ${chosen.includes(k)?'checked':''}><span>${clean(i===0?q[0]:i===1?q:q+' 秒')}${i===0?`<small>${clean(q[1])} ↔ ${clean(q[2])}</small>`:''}</span></label>`).join('')}</div>
+  </details>`
+ }
  function planBody(){
   const desc=[
    `<p>轮流作画，猜中各得 10 枚，跳过各得 3 枚。</p>${go('words','从 '+bank.words.length+' 个词里挑题或自己出题')}`,
@@ -171,11 +196,14 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
    memoryOptions()+`<p>从 ${2*r.memorySize} 张中找回 ${r.memorySize} 张，保底 4 枚，每找对一张再得 2 枚。</p>${go('things',exclusive?'挑选旅行照片和物件':'挑选橱窗物件')}`,
    `<div class="plan-row">${pick('每人每轮','data-rule="shots"',range(10),r.shots,'球')}</div><p>指针指向篮筐时投球。每轮保底 5 枚，每球自己选速度，命中另得下列金币。</p><div class="speed-row">${speedOptions()}</div>`,
    `<p>分开答题，按一致比例计分。每案 6 至 24 枚。</p>${go('cases','从 '+bank.cases.length+' 个场景里选案件和问题')}`,
-   '<p>各自上架，只拍对方的。卖家写底价，买家出价，达到底价才成交，按买家出价扣币。出 0 放弃。</p>'
+   '<p>各自上架，只拍对方的。卖家写底价，买家出价，达到底价才成交，按买家出价扣币。出 0 放弃。</p>',
+   '<p>各自滑到心里的位置，距离越近，双方各得的金币越多，每轮 4 至 16 枚。</p>'+extraPicker(0),
+   '<p>各写一个第一时间想到的词。相同各得 16 枚，不同各得 5 枚。</p>'+extraPicker(1),
+   '<p>第一秒后数字消失，凭感觉停在目标时间。各得 4 至 12 枚，两人相差不超过 0.30 秒再各加 3 枚。</p>'+extraPicker(2)
   ]
-  return `<div class="plan-intro"><b>勾选要玩的关卡，再定数量</b><span><button data-preset="short">快速体验</button><button data-preset="normal">常规局</button></span></div>
-   <div class="plan-list">${names.map((name,i)=>`<div class="plan-card ${n[i]?'':'muted'}">
-    <div class="plan-row"><label><input type="checkbox" data-enable="${i}" ${n[i]?'checked':''}>${art(i,43)}<b>${name}</b></label>${roundChoice(i)}</div>
+  return `<div class="plan-intro"><b>勾选要玩的关卡，再定数量</b><span><button data-preset="short">快速体验</button><button data-preset="normal">常规局</button>${remote?'<button data-preset="fresh">新玩法尝鲜</button>':''}</span></div>
+   <div class="plan-list">${stageOrder.filter(i=>names[i]).map(i=>`<div class="plan-card ${n[i]?'':'muted'}">
+    <div class="plan-row"><label><input type="checkbox" data-enable="${i}" ${n[i]?'checked':''}>${art(i,43)}<b>${names[i]}</b>${i>5?'<small class="new-mark">新</small>':''}</label>${roundChoice(i)}</div>
     ${n[i]?'<div class="plan-info">'+desc[i]+'</div>':''}
    </div>`).join('')}</div>`
  }
@@ -254,7 +282,13 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
    body.querySelector('[data-round="1"]').value=n[1]
    update();return
   }
-  if(d.enable!=null){n[d.enable]=el.checked?counts[d.enable]:0;if(!n[3]&&!r.speeds.length)r.speeds=[1]}
+  if(d.extra!=null){
+   const i=+d.extra
+   state.extra[i]=changed(state.extra[i],+d.item,el.checked)
+   el.closest('details').querySelector('summary span').textContent=state.extra[i].length
+   update();return
+  }
+  if(d.enable!=null){n[d.enable]=el.checked?(counts[d.enable]??(d.enable==='8'?2:3)):0;if(!n[3]&&!r.speeds.length)r.speeds=[1]}
   else if(d.round!=null){n[d.round]=Number(el.value)*(d.round==='5'?2:1);if(!n[3]&&!r.speeds.length)r.speeds=[1]}
   else if(d.rule)r[d.rule]=Number(el.value)
   else if(d.speedOption!=null){r.speeds=changed(r.speeds,+d.speedOption,el.checked);update();return}
@@ -278,8 +312,20 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
   const d=b.dataset
   if(d.go){tab=d.go;load();return}
   if(d.case!=null){caseIndex=Number(d.case);load(false);return}
+  if(d.pool!=null){
+   const i=+d.pool
+   state.extra[i]=+d.all?ids(bank.extra[i]):[]
+   b.closest('details').querySelectorAll('input').forEach(el=>el.checked=!!+d.all)
+   b.closest('details').querySelector('summary span').textContent=state.extra[i].length
+   update();return
+  }
   if(d.preset){
-   n.splice(0,6,...(d.preset==='short'?[2,1,1,1,1,2]:counts))
+   const preset=d.preset==='fresh'?[0,0,0,0,0,2,3,3,2]:d.preset==='short'?[2,1,1,1,1,2]:counts
+   n.splice(0,n.length,...preset)
+   if(remote){
+    while(n.length<9)n.push(0)
+    if(d.preset==='fresh')state.extra=state.extra.map((items,i)=>items.length>=n[i+6]?items:ids(bank.extra[i]))
+   }
    drawEvery=false
   }
   if(d.category||d.group){

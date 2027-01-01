@@ -149,7 +149,37 @@ const LEGACY_LOTS = [
 ].map(([name,desc]) => ({name,desc}));
 const ROUNDS = [2,1,1,1,1,10];
 const CLOCK = 20_000;
-const MAX_ROUNDS = [20,3,5,3,12,10];
+// Stage 5 is always the auction. Keep its existing ID in every old save.
+export const stageOrder=Object.freeze([0,1,2,3,4,6,7,8,5]);
+const SCALE=[
+ ['周末突然空出一天，怎么过？','窝在家里','马上出发'],
+ ['一起赶早班机，会提前多久到机场？','刚好赶上','提前三小时'],
+ ['两个人的旅行计划，要排多细？','走到哪算哪','精确到分钟'],
+ ['今天的奶茶要几分甜？','完全无糖','双倍加糖'],
+ ['理想的约会晚餐，去哪里吃？','路边小摊','烛光餐厅'],
+ ['好看的云飘过来，想拍几张？','看过就好','拍满相册'],
+ ['想念对方的时候，会怎么表达？','留在心里','马上打电话'],
+ ['看一部有点吓人的电影，敢睁眼多久？','全程捂眼','从头看到尾'],
+ ['如果一起养只小狗，想要它什么性格？','安静黏人','活力无限'],
+ ['喜欢怎样过生日？','两个人就好','叫上所有朋友'],
+ ['今晚的火锅能吃多辣？','清汤','特辣'],
+ ['旅行途中看到雪山，愿意绕多远？','原地远眺','绕一天也去'],
+ ['假如可以在海边住一阵子，想待多久？','一个周末','一直住下去'],
+ ['一起布置房间，喜欢怎样的风格？','空空爽爽','装满小收藏'],
+ ['出门约会时，想穿得多正式？','拖鞋就好','盛装赴约'],
+ ['现在有多想见面？','还挺淡定','恨不得瞬移']
+];
+const ASSOCIATIONS=[
+ '想到我们俩，先想到哪种动物？','半夜饿了，第一口想吃什么？','用一种颜色形容今天的我们。','下次见面想做的第一件事？',
+ '一起开家小店，会卖什么？','只带一件东西去海边，你会带什么？','如果一起领养一只猫，给它起什么名字？','想到下雨天，会想到哪种食物？',
+ '选一种水果当我们的暗号。','说一个两个人都喜欢的城市。','今天最想收到的两个字是什么？','去游乐园，第一站玩什么？',
+ '如果我们是一首歌，歌名是什么？','提到公路旅行，脑中第一个画面是什么？','一桌烧烤，必点的那样东西是？','用一个词形容第一次见面。',
+ '想到夏天，会想到什么饮料？','我们中间最常出现的口头禅是什么？','如果去露营，最想看见什么？','一起做早餐，桌上一定要有什么？',
+ '我们的聊天里最常见的表情是什么？','用一种天气形容我们的第一次旅行。','如果明天能瞬移，第一站去哪儿？','约会结束时最舍不得的是什么？'
+];
+const TARGETS=[3,4,5,6,7,8,9,10];
+const EXTRA=[SCALE,ASSOCIATIONS,TARGETS];
+const MAX_ROUNDS = [20,3,5,3,12,10,...EXTRA.map(a=>a.length)];
 const REWARDS = [3,5,8];
 
 function check(ok, message='这一步还不能操作，请刷新后再试') {
@@ -174,7 +204,7 @@ export const copyState=value=>typeof globalThis.structuredClone==='function'
 export function catalog() {
   return copyState({
     words:WORDS.map(({word,hint}) => ({word,hint,aliases:aliases(word)})),
-    things:THINGS, cases:CASES, blindTopics:BLIND_TOPICS
+    things:THINGS, cases:CASES, blindTopics:BLIND_TOPICS, extra:EXTRA
   });
 }
 
@@ -248,10 +278,10 @@ function submissions(lots,count) {
 
 function rulesFor(input,hasTopics) {
   const rounds=input?.rounds;
-  check(Array.isArray(rounds) && rounds.length===6 &&
+  check(Array.isArray(rounds) && [6,9].includes(rounds.length) &&
     [...rounds].every((n,i)=>integer(n,i===1 && hasTopics ? BLIND_TOPICS.length : MAX_ROUNDS[i])) && rounds[5]%2===0,
     '各关轮数应在可选范围内，拍品总数须为偶数');
-  check(rounds.slice(0,5).some(Boolean),'请至少开启一个赚金币的游戏');
+  check(rounds.some((n,i)=>i!==5&&n),'请至少开启一个赚金币的游戏');
   const {memorySize,memorySeconds,shots}=input;
   check([4,6,8,10,12,14,16].includes(memorySize),'记忆橱窗每轮展示 4、6、8、10、12、14 或 16 件物品');
   check([10,15,20,30].includes(memorySeconds),'请选择 10、15、20 或 30 秒记忆时间');
@@ -325,7 +355,9 @@ function plan(input) {
   const caseIds=indices(Array.from(choices,c=>c?.index),CASES.length,mysteries,'请选择有效的案件，不可重复');
   const cases=caseIds.map((index,i)=>({index,questions:
     indices(choices[i].questions,CASES[index].questions.length,1,'每个勾选的案件至少保留一道题，且不可重复')}));
-  return {review:{words,customWords,things,cases,rules,...(hasTopics?{blindTopics:topics}:{})},photos};
+  const extra=rules.rounds.length===9?EXTRA.map((pool,i)=>indices(
+    input.extra?.[i]??pool.map((_,n)=>n),pool.length,rules.rounds[i+6],'新玩法题目不足或重复，请重新勾选')):null;
+  return {review:{words,customWords,things,cases,rules,...(extra?{extra}:{}),...(hasTopics?{blindTopics:topics}:{})},photos};
 }
 
 export function checkPlan(review) {
@@ -354,6 +386,7 @@ function schedule(g) {
   }
   if(mysteries) g.stories=shuffled(cases).slice(0,mysteries);
   if(shelves) g.things=things;
+  if(g.review.extra)g.extra=g.review.extra.map((ids,i)=>shuffled(ids).slice(0,g.rules.rounds[6+i]));
   delete g.review;
 }
 
@@ -437,12 +470,12 @@ function begin(g, now) {
     const count = rounds?.[g.stage] ?? (g.stage===5 ? g.lotCount || LEGACY_LOTS.length : ROUNDS[g.stage]);
     if (g.round + 1 < count) g.round++;
     else {
-      const next=(rounds||ROUNDS).findIndex((n,i)=>n>0&&i>g.stage);
-      if(next===-1){g.phase='end';g.endedAt=now;return;}
+      const next=stageOrder.slice(stageOrder.indexOf(g.stage)+1).find(i=>(rounds||ROUNDS)[i]>0);
+      if(next==null){g.phase='end';g.endedAt=now;return;}
       g.stage=next; g.round=0;
     }
   } else if(rounds) {
-    g.stage=rounds.findIndex(n=>n>0);
+    g.stage=stageOrder.find(i=>rounds[i]>0);
     g.round=0;
   }
   g.phase = 'play';
@@ -487,6 +520,15 @@ function begin(g, now) {
       if(rounds)c.title=item.title;
       if(!g.stories?.length)delete g.stories;
       delete g.review;
+      break;
+    }
+    case 6: case 7: case 8: {
+      const i=g.stage-6, card=EXTRA[i][g.extra[i].shift()];
+      if(i===0)[c.prompt,c.low,c.high]=card;
+      if(i===1)c.prompt=card;
+      if(i===2)c.target=card*1000;
+      c.answers=[null,null];
+      if(!g.extra.some(list=>list.length))delete g.extra;
       break;
     }
     case 5: {
@@ -637,7 +679,32 @@ function bid(g, side, a, now) {
   }
 }
 
-const handlers = [drawing, portrait, memory, shoot, alibi, bid];
+function extraRound(g,side,a,now){
+  const c=g.current;
+  check(a.type===['scale','associate','stopwatch'][g.stage-6],'请提交本轮的答案');
+  let answer=a.answer;
+  if(g.stage===6)check(integer(answer,100),'请在刻度上选择 0 至 100');
+  if(g.stage===7){
+    answer=shortText(answer,16,'答案');
+    check(wordKey(answer),'写一个词再提交吧');
+  }
+  if(g.stage===8)check(integer(answer,60000)&&answer>0,'请在 60 秒内停表');
+  c.answers[side]=answer;
+  if(!lock(c,side,now))return;
+  const [a0,a1]=c.answers;
+  if(g.stage===6){
+    const gap=Math.abs(a0-a1);
+    finish(g,now,pair(4+Math.round((100-gap)*.12)),{gap});
+  }else if(g.stage===7){
+    const matched=wordKey(a0)===wordKey(a1);
+    finish(g,now,pair(matched?16:5),{matched});
+  }else{
+    const errors=c.answers.map(x=>Math.abs(x-c.target));
+    const bonus=Math.abs(a0-a1)<=300?3:0;
+    finish(g,now,errors.map(e=>(e<=250?12:e<=750?8:4)+bonus),{errors,bonus});
+  }
+}
+const handlers = [drawing, portrait, memory, shoot, alibi, bid, extraRound, extraRound, extraRound];
 
 export function act(game, side, action, now=Date.now()) {
   check(integer(side,1), '请先加入房间');
@@ -699,6 +766,12 @@ export function view(game, side, now=Date.now()) {
       break;
     case 3: current.shots = c.shots; break;
     case 4: Object.assign(current,{...(c.title?{title:c.title}:{}),story:c.story,questions:c.questions,answers:c.answers[side]}); break;
+    case 6: case 7: case 8:
+      current.answer=c.answers[side];
+      if(stage===6)Object.assign(current,{low:c.low,high:c.high});
+      if(stage===8)current.target=c.target;
+      else current.prompt=c.prompt;
+      break;
     case 5: Object.assign(current,{lot:c.lot,bid:c.bids[side],
       ...(game.rules?{author:c.lot.author,buyer:1-c.lot.author}:{})}); break;
   }

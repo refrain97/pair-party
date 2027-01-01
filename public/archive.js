@@ -1,9 +1,10 @@
-import { paintStroke, hoopSvg } from './play.js?v=5'
+import { paintStroke, hoopSvg } from './play.js?v=7'
 import { zipSync, strToU8 } from './fflate.js'
-import { archiveOnly } from './backup.js?v=4'
+import { archiveOnly } from './backup.js?v=7'
 import { memoryTile, tileName } from './tiles.js?v=4'
+import { stageOrder } from '../engine.mjs?v=7'
 
-const TITLES = ['你画我猜', '盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会']
+const TITLES = ['你画我猜', '盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会', '默契刻度', '同词挑战', '心跳停表']
 const PAIR = [0, 1]
 const speedLabels = ['慢速','常速','快速']
 const tileList = items => items.map(tileName).join(' ')
@@ -27,6 +28,11 @@ const sign = n => n > 0 ? '+' + n : String(n)
 const sum = (rows, side) => rows.reduce((n, row) => n + row.delta[side], 0)
 const pair = (values, names, format = String) =>
   PAIR.map(i => names[i] + ' ' + format(values[i])).join('　·　')
+const seconds = ms => (ms / 1000).toFixed(3) + ' 秒'
+const stopError = (row, i) => row.errors[i] === 0 ? '正中目标' :
+  (row.answers[i] < row.target ? '提前 ' : '晚了 ') + row.errors[i] + ' 毫秒'
+const stopGap = row => '两人相差 ' + Math.abs(row.answers[0] - row.answers[1]) + ' 毫秒'
+const stopBonus = row => row.bonus ? '同步奖励每人 +' + row.bonus + ' 金币' : '未获同步奖励'
 function payment(row,names) {
   if (row.winner == null) {
     if (row.version === 3) return row.bids[row.buyer] ? '未达底价，流拍' : '买方未出价'
@@ -44,7 +50,10 @@ function memory(run, fallbackNames) {
   const names = PAIR.map(i => run.names?.[i] || fallbackNames?.[i] || '玩家 ' + (i + 1))
   const safe = run.game.history.length ? archiveOnly({ game: run.game, names }).game : null
   const history = safe?.history || []
-  const titles = [...TITLES]
+  const rounds = safe?.rules?.rounds || [2,1,1,1,1,safe?.lotCount ?? 6]
+  // Stage IDs stay stable in saved JSON. The auction plays last even though its ID is 5.
+  const titles = TITLES.slice(0, rounds.length)
+  const stages = stageOrder.filter(i => rounds[i] > 0)
   if (history.some(r => r.blindTopic)) titles[1] = '主题盲画'
   const start = run.startedAt || run.game.startAt || history[0]?.startedAt || run.endedAt || Date.now()
   const ended = run.endedAt || run.game.endedAt || (run.game.phase === 'end' && history.at(-1)?.endedAt) || null
@@ -62,11 +71,10 @@ function memory(run, fallbackNames) {
       })
     }
   }
-  const rounds = safe?.rules?.rounds || [2,1,1,1,1,safe?.lotCount ?? 6]
-  return { names, history, pictures, start, ended, coins, rounds, lotCount: rounds[5], safe, titles }
+  return { names, history, pictures, start, ended, coins, rounds, lotCount: rounds[5], safe, titles, stages }
 }
 
-function textNotes({ names, history, start, ended, coins, pictures, safe, titles }) {
+function textNotes({ names, history, start, ended, coins, pictures, safe, titles, stages }) {
   const lines = [
     '双人游乐社　·　' + names.join(' 与 '),
     date(start) + '　' + time(start) + (ended ? ' 开场，共 ' + duration(ended - start) : ' 开场，连载中'),
@@ -75,13 +83,13 @@ function textNotes({ names, history, start, ended, coins, pictures, safe, titles
     '画板尺寸为 600 × 420，投篮角度以正上方为 0°。'
   ]
   if (safe.rules) {
-    lines.push('本局设置　' + safe.rules.rounds.flatMap((n,i)=>n?[titles[i] + ' ' + n + ' 轮']:[]).join('　'))
+    lines.push('本局设置　' + stages.map(i => titles[i] + ' ' + safe.rules.rounds[i] + ' 轮').join('　'))
     if (safe.rules.rounds[2]) lines.push('每轮记忆 ' + safe.rules.memorySize + ' 件物品，用时 ' + safe.rules.memorySeconds + ' 秒。私人照片只记录编号。')
   }
   for (const row of history) {
     const { stage, round, startedAt, endedAt, delta } = row
     lines.push('', '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━',
-      pad(stage + 1) + '　' + titles[stage] + (row.roundCount > 1 || [0, 5].includes(stage) ? '　第' + (round + 1) + '轮' : ''),
+      pad(stages.indexOf(stage) + 1) + '　' + titles[stage] + (row.roundCount > 1 || [0, 5].includes(stage) ? '　第' + (round + 1) + '轮' : ''),
       time(startedAt) + ' — ' + time(endedAt) + '　' + duration(endedAt - startedAt), '')
     if (stage === 0) {
       lines.push(names[row.drawer] + ' 画「' + row.word + '」，' + names[1 - row.drawer] + (row.solved ? ' 猜中了' : ' 未猜中'))
@@ -103,7 +111,16 @@ function textNotes({ names, history, start, ended, coins, pictures, safe, titles
         lines.push('', (j + 1) + '. ' + q.text)
         PAIR.forEach(i => lines.push('　' + names[i] + '　' + q.options[row.answers[i][j]]))
       })
-    } else {
+    } else if (stage === 6) {
+      lines.push(row.prompt, '0 · ' + row.low + '　—　100 · ' + row.high,
+        pair(row.answers, names), '刻度相差 ' + row.gap)
+    } else if (stage === 7) {
+      lines.push(row.prompt, pair(row.answers, names, word => '「' + word + '」'), row.matched ? '同词命中' : '答案不同')
+    } else if (stage === 8) {
+      lines.push('目标 ' + seconds(row.target))
+      PAIR.forEach(i => lines.push(names[i] + '　' + seconds(row.answers[i]) + '　' + stopError(row, i)))
+      lines.push(stopGap(row) + '　' + stopBonus(row))
+    } else if (stage === 5) {
       lines.push(row.lot.name + (row.lot.desc ? '　' + row.lot.desc : ''))
       if (row.lot.author != null) lines.push('拍品由' + names[row.lot.author] + '提出')
       lines.push(row.version === 3 ? names[row.author] + ' 底价 ' + row.bids[row.author] + '　' +
@@ -243,6 +260,7 @@ async function makeBundle(record, isCurrent) {
       : record.lotCount === 10 ? { lotCount: 10 } : {}),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     stageNames: record.titles,
+    ...(record.rounds.length === 9 ? { stageOrder: record.stages } : {}),
     drawings: pictures.map(p => ({
       file: p.file, stage: p.row.stage, round: p.row.round, artist: p.side, label: p.label
     })),
@@ -349,6 +367,26 @@ export function renderArchive(root, ctx) {
           <div class="mem-answers">${PAIR.map(i => `<div>${player(i)}${esc(q.options[row.answers[i][j]])}</div>`).join('')}</div>
           </article>`
       }).join('')}</div>`
+  }
+  function together(row) {
+    const scale = row.stage === 6, timer = row.stage === 8
+    const prompt = timer ? '目标 ' + seconds(row.target) : row.prompt
+    const result = timer ? stopGap(row) : scale ? '刻度相差 ' + row.gap : row.matched ? '同词命中' : '答案不同'
+    const highlight = timer ? row.bonus > 0 : scale ? row.gap === 0 : row.matched
+    const ruler = scale ? `<div class="mem-ruler">
+      <div aria-hidden="true">${PAIR.map(i => `<i style="left:${Number(row.answers[i])}%"></i>`).join('')}</div>
+      <small><span>0 · ${esc(row.low)}</span><span>${esc(row.high)} · 100</span></small>
+    </div>` : ''
+    return `<section class="mem-together">
+      <div class="mem-question"><strong>${esc(prompt)}</strong><b class="${highlight ? 'is-goal' : ''}">${esc(result)}</b></div>
+      ${ruler}
+      <div class="mem-answers">${PAIR.map(i => `<div>
+        ${player(i)}
+        <b>${esc(timer ? seconds(row.answers[i]) : row.answers[i])}</b>
+        ${timer ? `<small>${esc(stopError(row, i))}</small>` : ''}
+      </div>`).join('')}</div>
+      ${timer ? `<small>${esc(stopBonus(row))}</small>` : ''}
+    </section>`
   }
   function auction(rows) {
     return `<div class="mem-lots">${rows.map(row => `<article>
@@ -462,7 +500,7 @@ export function renderArchive(root, ctx) {
       <button type="button" data-turn="-1" ${cursor===0?'disabled':''}>上一轮</button>
       <label class="mem-select"><select data-reel aria-label="切换轮次">
       ${rows.map((r,i) => {
-        const subject = r.title || r.word || r.blindTopic
+        const subject = r.title || r.word || r.blindTopic || r.prompt || (r.stage === 8 && '目标 ' + seconds(r.target))
         return `<option value="${i}" ${i===cursor?'selected':''}>第 ${i+1} / ${rows.length} 轮${subject ? ' · ' + esc(subject) : ''}</option>`
       }).join('')}
       </select>${icon('chevron-down',16)}</label>
@@ -483,7 +521,8 @@ export function renderArchive(root, ctx) {
        : stage === 2 ? shelf(focus)
        : stage === 3 ? hoop(focus)
        : stage === 4 ? story(focus)
-       : auction(rows)}`
+       : stage === 5 ? auction(rows)
+       : together(focus)}`
     if (stage < 2) pagePictures.forEach(drawReplay)
     if (stage === 3) shotReplay(focus)
   }
@@ -512,16 +551,16 @@ export function renderArchive(root, ctx) {
           <div class="mem-ticket-body">
             <div class="mem-balances">${PAIR.map(i =>
               player(i, icon('coins', 16) + '<b>' + record.coins[i] + '</b>')).join('')}</div>
-            <div class="mem-meta">${available.size} / ${record.rounds.filter(Boolean).length} 关　·　${record.history.length} 轮　·　${record.pictures.filter(p => p.strokes.length).length} 幅画作</div>
+          <div class="mem-meta">${available.size} / ${record.stages.length} 关　·　${record.history.length} 轮　·　${record.pictures.filter(p => p.strokes.length).length} 幅画作</div>
           </div>
           <div class="mem-export">
             <button type="button" class="btn sun" data-export>${icon('download', 18)}本场素材包</button>
             <small>${record.pictures.some(p => p.strokes.length) ? '手记 · PNG · JSON' : '手记 · JSON'}</small>
           </div>
         </section>
-        <nav class="mem-nav" aria-label="选择游戏回放">
-          ${record.titles.map((name, n) => !record.rounds[n] ? '' : `<button type="button" data-stage="${n}" ${!available.has(n) ? 'disabled' : ''}>
-            ${art(n, 48)}<span>${name}</span></button>`).join('')}
+        <nav class="mem-nav" aria-label="选择游戏回放" style="--columns:${record.stages.length}">
+          ${record.stages.map(n => `<button type="button" data-stage="${n}" ${!available.has(n) ? 'disabled' : ''}>
+            ${art(n, 48)}<span>${esc(record.titles[n])}</span></button>`).join('')}
         </nav>
         <section class="mem-film panel"></section>
         <footer class="mem-footer">

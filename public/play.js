@@ -4,7 +4,8 @@ import {memoryTile} from './tiles.js?v=4';
 const inks = ['#24284a', '#f45642', '#eda21c', '#309b79', '#4774da', '#a45cbc'];
 const brushes = [4, 9, 18];
 const privatePage=/\/(private|together)\.html$/.test(globalThis.location?.pathname);
-const stages = ['你画我猜', privatePage?'主题盲画':'盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会'];
+import {stageOrder} from '../engine.mjs?v=7';
+const stages = ['你画我猜', privatePage?'主题盲画':'盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会', '默契刻度', '同词挑战', '心跳停表'];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, s => (
   {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[s]
 ));
@@ -109,7 +110,7 @@ export function renderPlay(root,ctx){
   const s=live={id,root,ctx,controller,signal:controller.signal};
   if(g.phase==='result') result(s);
   else if(submitted) locked(s);
-  else [drawGame,drawGame,memory,basket,alibi,auction][g.stage](s);
+  else [drawGame,drawGame,memory,basket,alibi,auction,partnerRound,partnerRound,partnerRound][g.stage](s);
   s.update?.();
 }
 
@@ -117,6 +118,7 @@ function locked(s){
   const c=current(s);
   const seller=s.ctx.game.rules && c.lot?.author===self(s);
   switch(s.ctx.game.stage){
+    case 6:case 7:case 8:return body(s,wait(s,'已锁定',s.ctx.game.stage===8?seconds(c.answer):esc(c.answer)));
     case 1:{
       const topic=blindTopic(c);
       return body(s,topic?wait(s,'画作已封存',`这轮你们画的都是「${topic}」。两人交卷后一起揭晓。`):
@@ -167,9 +169,9 @@ function drawGame(s){
   const topic=blind&&blindTopic(c);
   const {maxStrokes=150,maxPoints=7000}=s.ctx.game.rules||{};
   const note=tag(roundLabel(s)+(blind?' · 各 +15':' · 猜中各 +10'),'yellow');
-  const role=topic?`<strong class="pg-topic">${icon(s,'eye-off')} <span>一起画 <b class="pg-word">${topic}</b></span></strong>`:
+  const role=topic?`<strong class="pg-topic">${icon(s,'eye-off')} <span><span class="pg-verb">一起画 </span><b class="pg-word">${topic}</b></span></strong>`:
     blind?`<strong>${icon(s,'eye-off')} 只看对方</strong>`:
-    drawing?`<strong>请画 <b class="pg-word">${esc(c.word)}</b></strong>`:
+    drawing?`<strong><span class="pg-verb">请画</span><b class="pg-word">${esc(c.word)}</b></strong>`:
     `<strong>${esc(c.hint)}</strong>`;
   const rule=topic?'你们拿到的是同一道题。凭想象各画一幅，笔迹会隐藏，等两人都交卷再一起看。':
     blind?'看着对方或凭印象画。落笔不显色，两人完成后才会揭晓。':drawing?
@@ -183,19 +185,23 @@ function drawGame(s){
      ${brushes.map((w,i)=>`<button type="button" data-width="${w}" aria-label="${['细','中','粗'][i]}笔" aria-pressed="${i===1}"><i style="width:${w}px"></i></button>`).join('')}
     </div>
   </div>`;
-  body(s,`<section class="panel pg-pad pg-draw">
-    ${promptBar(s,note,role,rule)}
-    <div class="pg-board ${blind?'pg-blind':''}">
+  body(s,`<section class="panel pg-pad pg-draw ${drawing?'pg-artist':''}">
+    ${drawing?`<div class="pg-line pg-draw-head">
+      <div class="pg-float">${note}</div>${role}
+      <button type="button" data-pg="expand" class="btn sun small" aria-pressed="false">${icon(s,'maximize-2',16)}放大画板</button>
+    </div><p class="pg-tip">${rule}</p>`:promptBar(s,note,role,rule)}
+    <div class="pg-surface"><div class="pg-board ${blind?'pg-blind':''}">
       <canvas data-pg="sheet" width="1200" height="840" aria-label="${drawing?'用手指或鼠标在这里作画':'对方的实时画布'}" class="${drawing?'pg-can-draw':''}"></canvas>
       <div class="pg-empty" data-pg="empty">
         ${blind ? `${icon(s,'eye-off',42)}<b>隐形画板</b><span data-pg="blindCount">从这里开始画</span>` :
          `${s.ctx.art(0,72)}<b>${drawing?'在这里画出线索':'等待第一笔…'}</b>`}
       </div>
-    </div>
-    ${drawing ? tools+`<div class="pg-row">
+    </div></div>
+    <div class="pg-dock">
+    ${drawing ? tools+`<div class="pg-row pg-actions">
       ${button('undo',icon(s,'undo-2',16)+' 撤销','ghost small')}
       ${button('clear',icon(s,'trash-2',16)+' 清空','ghost small')}
-      <span class="pg-dim" data-pg="inkStatus" role="status"></span></div>
+      <span class="pg-dim"><span data-pg="inkStatus" role="status"></span><span data-pg="inkMini"></span></span></div>
       <div class="pg-ink"><span data-pg="inkLimit"></span><progress data-pg="inkGauge" max="1" value="1" aria-label="剩余画笔容量"></progress></div>` :
       `<form data-pg="guessForm" class="pg-row">
        <input autocomplete="off" enterkeyhint="send" maxlength="${privatePage?48:24}" required data-pg="guessText" aria-label="输入猜测" placeholder="我猜是……">
@@ -207,11 +213,13 @@ function drawGame(s){
         <button type="button" class="pg-link" data-pg="skip">跳过本轮 · 各 +3</button></div>
         <div data-pg="attempts" aria-live="polite"></div>
       </div>`}
+    </div>
     <div data-pg="confirm" class="pg-confirm" hidden></div>
   </section>`);
   const canvas=el(s,'sheet');
   let pen=inks[0], width=9, active=null, pointer=null, queue=[], flushing=false;
-  let lastList=null, lastCount=-1, lastTime=null;
+  let lastList=null, lastCount=-1, lastTime=null, lastOnline;
+  const online=()=>s.ctx.online!==false;
   const available=()=>maxPoints-[...current(s).strokes,...queue].reduce((n,v)=>n+v.points.length,0);
   const repaint=()=>{
     const strokes=current(s).strokes;
@@ -222,20 +230,31 @@ function drawGame(s){
       drawSheet(canvas,[...strokes,...queue,...(active?[active]:[])]);
     }
     if(!drawing) return;
-    const locked=s.busy||flushing||!!active;
+    const locked=s.busy||flushing||!!active||!online()||queue.length>0;
+    canvas.setAttribute('aria-disabled',String(!online()));
+    expand.disabled=!online();
+    if(!blind)el(s,'skip').disabled=locked;
     el(s,'undo').disabled=locked||!count;
     el(s,'clear').disabled=locked||!count;
     if(blind) el(s,'finish').disabled=locked||!count;
     const fraction=Math.max(0,Math.min(1-count/maxStrokes,available()/maxPoints));
     el(s,'inkGauge').value=fraction;
+    setText(s,'inkMini',online()?`余墨 ${Math.ceil(fraction*100)}%`:'');
     setText(s,'inkLimit',fraction>0?`已画 ${count} / ${maxStrokes} 笔 · 剩余墨量 ${Math.ceil(fraction*100)}%`:'墨量用完了，可以撤销再画');
-    setText(s,'inkStatus',flushing?'同步中…':count?'已保存':'还没落笔');
+    setText(s,'inkStatus',!online()?'重连中 · 暂停落笔':flushing?'同步中…':count?'已保存':'还没落笔');
   };
   s.update=()=>{
     const strokes=current(s).strokes;
-    if(lastList!==strokes && (lastCount!==strokes.length || lastTime!==strokes.at(-1)?.at || drawing)){
+    if(drawing&&!online()){
+      if(active)end();
+      // The room is about to become inert. Keep reconnect controls reachable.
+      focusBoard(false);
+    }
+    if(lastOnline!==online()||lastList!==strokes && (lastCount!==strokes.length || lastTime!==strokes.at(-1)?.at || drawing)){
+      lastOnline=online();
       lastList=strokes;lastCount=strokes.length;lastTime=strokes.at(-1)?.at;repaint();
     }
+    if(drawing&&online()&&queue.length&&!flushing)flush();
     if(blind) patch(s,'other',status(s));
     else guesses(s);
   };
@@ -245,7 +264,7 @@ function drawGame(s){
     box.innerHTML=`<b>${message}</b><div class="pg-row">${button('cancelAction','取消','ghost small')}${button('confirmAction',text,'primary small')}</div>`;
     on(s,'cancelAction',()=>{box.hidden=true;});
     on(s,'confirmAction',async()=>{
-      if(flushing||active||s.busy)return;
+      if(!online()||flushing||active||s.busy)return;
       box.hidden=true;
       await send(s,{type:action});
       if(!s.signal.aborted)repaint();
@@ -279,10 +298,10 @@ function drawGame(s){
   on(s,'clear',()=>confirmAction('要清空这一幅画吗？','确认清空','clear'));
   on(s,'finish',()=>send(s,{type:'submit'},'finish'));
   async function flush(){
-    if(flushing)return;
+    if(flushing||!online())return;
     flushing=true;repaint();
     try{
-      while(queue.length&&!s.signal.aborted){
+      while(queue.length&&!s.signal.aborted&&online()){
         // Keep painting while a previous write travels across the network.
         // Bound the batch to stay well within the cloud request size.
         let n=0,points=0;
@@ -290,10 +309,12 @@ function drawGame(s){
           points+=queue[n++].points.length;
         }
         const action=n>1?{type:'strokes',strokes:queue.slice(0,n)}:{type:'stroke',stroke:queue[0]};
-        const ok=await s.ctx.send(action);
-        if(!ok&&!s.signal.aborted){
-          s.ctx.toast('有笔画未同步，请检查连接后重画');
-        }
+        let ok=false;
+        try{ok=await s.ctx.send(action);}catch{}
+        // The session owns retries of a pending operation. Only retain the
+        // batch locally if it failed offline. Validation errors are final.
+        if(s.signal.aborted||(!ok&&!online()))break;
+        if(!ok)s.ctx.toast('有笔画未同步，请检查画笔剩余额度后重画');
         queue.splice(0,n);
       }
     } finally{
@@ -311,24 +332,27 @@ function drawGame(s){
     active.points.push([x,y]);
   }
   bind(s,canvas,'pointerdown', e=>{
-    if(pointer!==null||e.button!==0||s.busy)return;
+    if(pointer!==null||e.button!==0||s.busy||!online())return;
     e.preventDefault();
     if(current(s).strokes.length+queue.length>=maxStrokes||available()<1){
       s.ctx.toast('画板已满，可以撤销几笔或结束本轮');return;
     }
     el(s,'confirm').hidden=true;
-    pointer=e.pointerId;canvas.setPointerCapture(pointer);
+    pointer=e.pointerId;
+    // Fall back to window events if the WebView refuses pointer capture.
+    try{canvas.setPointerCapture(pointer);}catch{}
     active={color:pen,width,points:[]};
     track(e);repaint();
   });
-  bind(s,canvas,'pointermove', e=>{
+  bind(s,window,'pointermove', e=>{
     if(e.pointerId!==pointer)return;
+    if(e.cancelable)e.preventDefault();
     track(e);
     if(!blind && !s.raf)s.raf=requestAnimationFrame(()=>{s.raf=0;repaint();});
   });
-  const end=e=>{
-    if(e.pointerId!==pointer)return;
-    if(e.type==='pointerup')track(e);
+  function end(e){
+    if(!active||e&&e.pointerId!==pointer)return;
+    if(e?.type==='pointerup')track(e);
     const room=available();
     if(room<=0){active=null;pointer=null;repaint();s.ctx.toast('画板已满，请先撤销几笔');return;}
     if(active.points.length>room){
@@ -337,8 +361,55 @@ function drawGame(s){
     }
     queue.push(active);active=null;pointer=null;
     repaint();flush();
-  };
-  ['pointerup','pointercancel','lostpointercapture'].forEach(t=>bind(s,canvas,t,end));
+  }
+  bind(s,canvas,'lostpointercapture',end);
+  for(const t of ['pointerup','pointercancel'])bind(s,window,t,end);
+  bind(s,window,'blur',()=>end());
+  bind(s,document,'visibilitychange',()=>{if(document.hidden)end();});
+  bind(s,canvas,'contextmenu',e=>e.preventDefault());
+  canvas.addEventListener('touchmove',e=>{if(e.cancelable)e.preventDefault();},{passive:false,signal:s.signal});
+
+  // Enlarge the same canvas. Its backing store, coordinate space and any
+  // unsent strokes survive rotation, view updates and mobile toolbar changes.
+  const panel=canvas.closest('.pg-draw'),surface=canvas.closest('.pg-surface');
+  const expand=el(s,'expand'),board=canvas.parentElement,confirm=el(s,'confirm');
+  let focused=false;
+  function fit(){
+    if(!focused)return;
+    const edge=board.offsetWidth-board.clientWidth;
+    const width=Math.min(surface.clientWidth,(surface.clientHeight-edge)*10/7+edge);
+    board.style.width=Math.max(0,Math.floor(width))+'px';
+  }
+  function resize(){
+    if(!focused)return;
+    const view=window.visualViewport;
+    panel.style.height=Math.floor(view&&view.scale===1?view.height:window.innerHeight)+'px';
+    fit();
+  }
+  const observer=window.ResizeObserver&&new ResizeObserver(fit);
+  function focusBoard(value){
+    if(value===focused)return;
+    if(!s.signal.aborted)end();
+    focused=value;
+    if(value)panel.parentElement.style.minHeight=panel.offsetHeight+'px';
+    document.documentElement.classList.toggle('pg-focusing',value);
+    panel.classList.toggle('pg-focus',value);
+    expand.setAttribute('aria-pressed',String(value));
+    expand.innerHTML=value?icon(s,'x',17)+'退出':icon(s,'maximize-2',16)+'放大画板';
+    confirm.hidden=true;
+    if(value){
+      resize();observer?.observe(surface);
+    }else{
+      observer?.disconnect();
+      panel.parentElement.style.minHeight='';
+      panel.style.height='';board.style.width='';
+    }
+  }
+  on(s,'expand',()=>focusBoard(!focused));
+  bind(s,window,'resize',resize);
+  bind(s,window.visualViewport,'resize',resize);
+  bind(s,window,'keydown',e=>{if(e.key==='Escape'&&focused)focusBoard(false);});
+  s.signal.addEventListener('abort',()=>focusBoard(false),{once:true});
 }
 
 const cols=n=>n===4?2:n===6?3:n===10||n===20?5:4;
@@ -659,9 +730,119 @@ function auction(s){
   };
 }
 
+// The extra rounds use the same reveal/ready cycle as the original games.
+const seconds=ms=>(ms/1000).toFixed(3)+' 秒';
+const scaleEnds=c=>`<div class="extra-ends"><span>${esc(c.low)}</span><span>${esc(c.high)}</span></div>`;
+function partnerRound(s){
+  const c=current(s),stage=s.ctx.game.stage;
+  const heading=stage===8?'停在 '+c.target/1000+' 秒':esc(c.prompt);
+  const tip=stage===6?'各自选一个位置，越接近得分越高。':stage===7?'别商量，写下第一个想到的词。':'开始 1 秒后隐藏数字，凭感觉按停。';
+  const panel=stage===6?`<div class="extra-scale">
+      <output data-pg="readout" for="scaleInput">50</output>
+      <input id="scaleInput" type="range" min="0" max="100" step="1" data-pg="scale" value="50" aria-label="选择你心中的位置">
+      ${scaleEnds(c)}
+      <div class="extra-nudge">${button('left','− 1','ghost small')}${button('right','+ 1','ghost small')}</div>
+    </div>`:stage===7?`<label class="field extra-answer">我的答案
+      <input data-pg="association" type="text" maxlength="32" placeholder="写下一个词" autocomplete="off" enterkeyhint="done"></label>`:
+    `<div class="extra-clock" data-pg="clock"><strong data-pg="elapsed">0.000</strong><small data-pg="unit">秒</small></div>`;
+  body(s,`<section class="panel pg-pad extra-game game-${stage}">
+    <div class="pg-line">${tag(roundLabel(s),'yellow')}<span data-pg="other"></span></div>
+    <div class="extra-art">${s.ctx.art(stage,78)}</div>
+    <h2>${heading}</h2><p class="pg-tip">${tip}</p>
+    ${panel}
+    ${button('lock',stage===8?'开始计时':stage===6?'锁定刻度':'锁定答案','primary full',stage===7)}
+    <p class="extra-score">${stage===6?'本轮各得 4 至 16 枚金币':stage===7?'同词各得 16 枚，不同各得 5 枚。忽略空格、标点和英文大小写。':'误差在 0.25 秒内得 12 枚，0.75 秒内得 8 枚，其余得 4 枚。两人相差不超过 0.30 秒再各加 3 枚。'}</p>
+  </section>`);
+  const lock=el(s,'lock');
+  let start=null,score=null;
+  function update(){
+    patch(s,'other',status(s));
+    lock.disabled=!!s.busy||s.ctx.online===false;
+    if(stage===6){
+      const n=el(s,'scale').valueAsNumber;
+      setText(s,'readout',n);
+      el(s,'scale').style.setProperty('--value',n+'%');
+      el(s,'scale').disabled=!!s.busy;
+      el(s,'left').disabled=!!s.busy||n===0;el(s,'right').disabled=!!s.busy||n===100;
+    }
+    if(stage===7){
+      const input=el(s,'association');
+      input.readOnly=!!s.busy;
+      if(!input.value.trim())lock.disabled=true;
+    }
+  }
+  s.update=update;
+  if(stage===6){
+    const range=el(s,'scale');
+    bind(s,range,'input',update);
+    for(const [key,d] of [['left',-1],['right',1]])on(s,key,()=>{range.value=String(range.valueAsNumber+d);update()});
+  }
+  if(stage===7){
+    bind(s,'association','input',update);
+    bind(s,'association','keydown',e=>{
+      if(e.key==='Enter'&&!e.isComposing){e.preventDefault();lock.click()}
+    });
+  }
+  function resetClock(){
+    start=score=null;cancelAnimationFrame(s.raf);
+    setText(s,'elapsed','0.000');setText(s,'unit','秒');
+    setText(s,'lock','重新计时');el(s,'clock').classList.remove('ticking');
+  }
+  if(stage===8)bind(s,document,'visibilitychange',()=>{
+    if(document.hidden&&start!==null)resetClock();
+  });
+  on(s,'lock',async()=>{
+    if(s.busy||s.ctx.online===false)return;
+    let answer;
+    if(stage===6)answer=el(s,'scale').valueAsNumber;
+    if(stage===7){
+      answer=el(s,'association').value.trim();
+      if([...answer].length>16)return s.ctx.toast('答案最多 16 个字');
+      el(s,'association').blur();
+    }
+    if(stage===8){
+      if(start===null&&score===null){
+        start=performance.now();
+        setText(s,'lock','停表');el(s,'clock').classList.add('ticking');
+        animate(s,t=>{
+          if(start===null)return false;
+          const elapsed=Math.max(0,t-start);
+          if(elapsed>=60000){resetClock();s.ctx.toast('超过 60 秒，请重新计时');return false}
+          if(elapsed<1000)setText(s,'elapsed',(elapsed/1000).toFixed(3));
+          else{setText(s,'elapsed','• • •');setText(s,'unit','凭感觉停表')}
+        });
+        return;
+      }
+      if(score===null){
+        score=Math.max(1,Math.round(performance.now()-start));
+        start=null;cancelAnimationFrame(s.raf);
+        if(score>60000){resetClock();return}
+        setText(s,'elapsed',(score/1000).toFixed(3));setText(s,'unit','秒');
+        el(s,'clock').classList.remove('ticking');
+      }
+      answer=score;
+      setText(s,'lock','正在交卷…');
+    }
+    const task=send(s,{type:['scale','associate','stopwatch'][stage-6],answer},'lock');
+    if(!s.signal.aborted)update();
+    await task;
+    if(stage===8&&!s.signal.aborted)setText(s,'lock','重新提交成绩');
+  });
+}
+function extraResult(s,r){
+  const title=r.stage===6?(r.gap===0?'分毫不差！':'相差 '+r.gap+' 格'):r.stage===7?(r.matched?'想到一起了！':'两种答案，一起揭晓'):r.bonus?'心跳合拍！':'停表揭晓';
+  const prompt=r.stage===8?'目标 '+r.target/1000+' 秒':esc(r.prompt);
+  const pins=r.stage===6?`<div class="extra-ruler">${r.answers.map((v,i)=>`<i style="left:${v}%" class="pin-${i}"></i>`).join('')}</div>${scaleEnds(r)}`:'';
+  return [title,`<div class="extra-result"><h3>${prompt}</h3>${pins}<div class="extra-pair">
+    ${r.answers.map((answer,i)=>`<div><small>${who(s,i)}</small><b>${r.stage===8?seconds(answer):esc(answer)}</b>${r.stage===8?`<small>误差 ${seconds(r.errors[i])}</small>`:''}</div>`).join('')}
+    </div>${r.stage===8&&r.bonus?'<p>两次停表相差不超过 0.30 秒，各加 3 枚。</p>':''}</div>`];
+}
+
+
 function recap(s,r){
   const sides=[0,1];
   switch(r.stage){
+    case 6:case 7:case 8:return extraResult(s,r);
     case 0:
       return [r.solved?'猜对啦！':'答案揭晓',`
         <div class="pg-center">
@@ -720,7 +901,7 @@ function result(s){
   const r=s.ctx.game.history.at(-1);
   const [title,detail]=recap(s,r);
   const rounds=schedule(s), more=r.round+1<rounds[r.stage];
-  const nextIndex=rounds.findIndex((n,i)=>i>r.stage&&n>0);
+  const nextIndex=stageOrder.slice(stageOrder.indexOf(r.stage)+1).find(i=>rounds[i]>0)??-1;
   const next=more?(r.stage===0?'交换画手':r.stage===5?'下一件拍品':'下一轮')
     :nextIndex<0?'查看本局回忆':'下一关 · '+stages[nextIndex];
   body(s,`<section class="panel pg-pad pg-result">

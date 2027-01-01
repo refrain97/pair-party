@@ -8,6 +8,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {archiveOnly,assertPrivate,DATA_REPO,decodeBackup,listEntries} from '../public/backup.js';
 import {tileName} from '../public/tiles.js?v=3';
+import {stageOrder} from '../engine.mjs?v=7';
 
 const run = promisify(execFile);
 const base = fileURLToPath(new URL('../export',import.meta.url));
@@ -117,11 +118,12 @@ async function githubSource() {
   };
 }
 
-const labels=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会'];
+const labels=['你画我猜','盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会','默契刻度','同词挑战','心跳停表'];
 const pair=[0,1];
 const fileFor=(row,i)=>(row.blindTopic?'主题盲画':labels[row.stage])+'-'+
   (row.version===3?'第'+String(row.round+1).padStart(2,'0')+'轮-':'')+(i+1)+'.svg';
 const speeds=['慢速','常速','快速'];
+const seconds=ms=>(ms/1000).toFixed(3)+' 秒';
 function notes({names,game}) {
   const {history,coins}=game;
   const titles=[...labels];
@@ -141,7 +143,7 @@ function notes({names,game}) {
     '时间从第一轮开始计算，包含等候时间。画面请用同目录 SVG，逐笔坐标和原始毫秒时间见对局记录。'];
   if(game.rules) {
     const {rounds,memorySize,memorySeconds,shots}=game.rules;
-    rows.push('本局设置　'+rounds.flatMap((n,i)=>n?[titles[i]+' '+n+' 轮']:[]).join('　'));
+    rows.push('本局设置　'+stageOrder.filter(i=>rounds[i]>0).map(i=>titles[i]+' '+rounds[i]+' 轮').join('　'));
     if(rounds[2]) rows.push('每轮记忆 '+memorySize+' 件物品，用时 '+memorySeconds+' 秒。私人照片仅记录编号。');
     if(rounds[3]) rows.push('每人每轮投篮 '+shots+' 球。');
   }
@@ -176,6 +178,22 @@ function notes({names,game}) {
           const answers=r.answers.map(a=>line(q.options[a[i]]));
           rows.push('　'+(answers[0]===answers[1]?'一致':'分歧')+'　'+line(q.text),'　'+players(answers));
         });
+        break;
+      case 6:
+        rows.push(line(r.prompt),'0 · '+line(r.low)+'　—　100 · '+line(r.high),
+          players(r.answers),'刻度相差 '+r.gap);
+        break;
+      case 7:
+        rows.push(line(r.prompt),players(r.answers.map(word=>'「'+line(word)+'」')),r.matched?'同词命中':'答案不同');
+        break;
+      case 8:
+        rows.push('目标 '+seconds(r.target));
+        for(const i of pair) {
+          const error=r.errors[i]===0?'正中目标':(r.answers[i]<r.target?'提前 ':'晚了 ')+r.errors[i]+' 毫秒';
+          rows.push(namesLine[i]+'　'+seconds(r.answers[i])+'　'+error);
+        }
+        rows.push('两人相差 '+Math.abs(r.answers[0]-r.answers[1])+' 毫秒　'+
+          (r.bonus?'同步奖励每人 +'+r.bonus+' 金币':'未获同步奖励'));
         break;
       case 5:
         rows.push(line(r.lot.name)+(r.lot.desc?'　'+line(r.lot.desc):''));

@@ -1,3 +1,4 @@
+import {stageOrder} from '../engine.mjs?v=7'
 // Optional archive transport. Credentials are supplied per call, never stored or
 // serialized here. Requests can't follow redirects or use an arbitrary repository.
 export const DATA_REPO = 'refrain97/pair-party-data';
@@ -33,7 +34,7 @@ function coinLimit(rules) {
   const bestShot=[3,5,8][Math.max(...rules.speeds)];
   // A player can spend every coin on a single lot. Preserve the old ceiling
   // for previous recordings, but allow a full 61-round game to reach 1088.
-  return Math.max(999,draws*10+blind*15+shelves*(4+2*rules.memorySize)+courts*(5+bestShot*rules.shots)+cases*24);
+  return Math.max(999,draws*10+blind*15+shelves*(4+2*rules.memorySize)+courts*(5+bestShot*rules.shots)+cases*24+rules.rounds.slice(6).reduce((n,k)=>n+k*16,0));
 }
 const drawing = rows => {
   let n = 0;
@@ -58,9 +59,10 @@ const lotText = (value,limit) => {
 // Only settings needed for replay belong in the archive. In particular the
 // host's word list, unused offers, custom photos and keys must stay out.
 function replayRules(input) {
-  const maximum=[20,11,5,3,12,10];
-  const rounds=list(input.rounds,6,x=>num(x,20));
-  check(rounds.every((n,i)=>n<=maximum[i]) && rounds[5]%2===0 && rounds.slice(0,5).some(Boolean));
+  const maximum=[20,11,5,3,12,10,16,24,8];
+  const rounds=list(input.rounds,9,x=>num(x,24),6);
+  check([6,9].includes(rounds.length));
+  check(rounds.every((n,i)=>n<=maximum[i]) && rounds[5]%2===0 && rounds.some((n,i)=>n&&i!==5));
   const {memorySize,memorySeconds}=input;
   check([4,6,8,10,12,14,16].includes(memorySize) && [10,15,20,30].includes(memorySeconds));
   const shots=num(input.shots,10,1);
@@ -124,6 +126,23 @@ function round(row,[stage,round],lotCount,rules,maxCoins) {
       return {...safe,story:str(row.story,500),matches:num(row.matches,questions.length),questions,
         answers:pair(row.answers,xs=>list(xs,questions.length,x=>num(x,3)))};
     }
+    case 6: {
+      const answers=pair(row.answers,x=>num(x,100));
+      check(Math.abs(answers[0]-answers[1])===row.gap);
+      return {...safe,prompt:str(row.prompt),low:str(row.low),high:str(row.high),answers,gap:row.gap};
+    }
+    case 7: {
+      const answers=pair(row.answers,x=>lotText(x,16));
+      const key=x=>x.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu,'');
+      check(answers.every(x=>key(x))&&row.matched===(key(answers[0])===key(answers[1])));
+      return {...safe,prompt:str(row.prompt),answers,matched:flag(row.matched)};
+    }
+    case 8: {
+      const target=num(row.target,10000,3000),answers=pair(row.answers,x=>num(x,60000,1));
+      const errors=answers.map(x=>Math.abs(x-target)),bonus=Math.abs(answers[0]-answers[1])<=300?3:0;
+      check(target%1000===0&&errors.every((e,i)=>e===row.errors?.[i])&&bonus===row.bonus);
+      return {...safe,target,answers,errors,bonus};
+    }
     case 5: {
       const lot=rules || lotCount===10
         ? {name:lotText(row.lot.name,24),desc:lotText(row.lot.desc??'',80),author:index(row.lot.author)}
@@ -150,7 +169,7 @@ export function archiveOnly({game,names}) {
   if(rules) check(game.version===3 && rules.rounds[5]===lotCount);
   else check(game.version!==3 && (lotCount===6 || lotCount===10));
   const rounds=rules?.rounds ?? [2,1,1,1,1,lotCount];
-  const order=rounds.flatMap((n,s)=>Array.from({length:n},(_,i)=>[s,i]));
+  const order=stageOrder.flatMap(s=>Array.from({length:rounds[s]||0},(_,i)=>[s,i]));
   const current = order.findIndex(([stage,n])=>stage===game.stage && n===game.round);
   const limit = current + (game.phase==='play'?0:1);
   check(current>=0 && game.history.length===limit &&

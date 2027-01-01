@@ -166,3 +166,52 @@ test('foreground refresh leaves a pending handshake alone and re-asks for a miss
   b.check()
   assert.equal(recovered,1)
 })
+
+test('an accepted operation is acknowledged even when the view needs a replacement baseline',async()=>{
+  const a=player(0),b=player(1)
+  a.playable=true
+  a.g.rules={rounds:[1,1,1,1,1,10]}
+  a.g.photos=['local sample'];a.g.photoVersion='snapshot'
+  a.push(null,'',true)
+  b.receive(a.out.shift())
+  const operation=b.send({type:'ready',lots:Array.from({length:5},(_,i)=>({name:'券'+i}))})
+  a.receive(b.out.shift())
+  const result=a.out.shift()
+  assert.ok(result.id&&!result.error)
+  delete b.g.photos
+  b.receive(result)
+  assert.equal(b.wait.size,1)
+  a.receive(b.out.shift())
+  const fresh=a.out.shift()
+  assert.equal(fresh.id,null)
+  b.receive(fresh)
+  assert.equal(b.wait.size,0)
+  assert.equal(await operation,true)
+  assert.equal(b.inflight.size,0)
+  assert.equal(b.g.ownLots.length,5)
+})
+
+test('an unacknowledged guest operation keeps its original ID across timeouts and is applied only once',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const a=player(0),b=player(1)
+  a.playable=true
+  a.push(null,'',true)
+  b.receive(a.out.shift())
+  const action=b.send({type:'ready',lots:Array.from({length:5},(_,i)=>({name:'券'+i}))})
+  const first=b.out.shift()
+  a.receive(first)
+  a.out.shift() // Lose just the reply.
+  b.playable=false
+  t.mock.timers.tick(60000)
+  assert.equal(b.wait.size,1)
+  assert.equal(b.inflight.get(first.id).id,first.id)
+  assert.equal(b.out.length,0)
+  b.playable=true
+  t.mock.timers.tick(12000)
+  const resent=b.out.shift()
+  assert.deepEqual(resent,first)
+  a.receive(resent)
+  b.receive(a.out.shift())
+  assert.equal(await action,true)
+  assert.deepEqual(a.r.ids,[first.id])
+})

@@ -21,8 +21,9 @@ const ideas=[
   ['双人旅行明信片','你选一段旅行回忆，我把它画成明信片送给你。'],
   ['今天只听你说','我留出半小时认真听你讲，先不出主意。']
 ]
-const titles=['你画我猜',/\/(private|together)\.html$/.test(globalThis.location?.pathname)?'主题盲画':'盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会']
+const titles=['你画我猜',/\/(private|together)\.html$/.test(globalThis.location?.pathname)?'主题盲画':'盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会','默契刻度','同词挑战','心跳停表']
 const text=x=>String(x??'').normalize('NFKC').replace(/[\r\n\t\u2028\u2029]+/g,' ').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu,'').trim()
+const titleKey=name=>text(name).toLowerCase().replace(/\s/gu,'')
 const esc=value=>String(value??'').replace(/[&<>"']/g,x=>(
   {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]
 ))
@@ -48,7 +49,8 @@ function summary(s){
   const rules=game.rules
   if(!rules)return ''
   const rounds=rules.rounds
-  const games=rounds.map((n,i)=>n?`<span>${titles[i]} <b>${esc(n)}${i===5?'件':'轮'}</b></span>`:'').join('')
+  const games=[0,1,2,3,4,6,7,8,5].filter(i=>rounds[i]>0).map(i=>
+    `<span>${titles[i]} <b>${esc(rounds[i])}${i===5?'件':'轮'}</b></span>`).join('')
   const extra=[]
   if(rounds[2])extra.push(`每轮看 ${esc(rules.memorySize)} 张图 · ${esc(rules.memorySeconds)} 秒`)
   if(rounds[3])extra.push(`每人每轮 ${esc(rules.shots)} 球 · ${rules.speeds.map(i=>['慢','常','快'][i]).join(' / ')}速`)
@@ -56,7 +58,7 @@ function summary(s){
       <div class="lots-topline"><b>${icon('ticket-check',18)} 本局安排</b>
       ${s.ctx.side===0?'<button type="button" class="mini" id="reviewQuestions">调整规则</button>':''}</div>
       <div class="lots-games">${games}</div>
-      ${extra.length?`<p class="lots-note">${extra.join('　')}</p>`:''}
+      ${extra.length?`<p class="lots-note">${extra.map(line=>`<span>${line}</span>`).join(' ')}</p>`:''}
     </div>
     <div class="lots-status" aria-live="polite"><span data-seat="0"></span><span data-seat="1"></span></div>`
 }
@@ -179,15 +181,25 @@ function editor(s){
       <div class="lots-note">标题必填，最多 24 字。说明选填，最多 80 字。</div>
       <details class="lots-ideas">
         <summary>${icon('lightbulb',17)} 从 16 个灵感里挑选 <span>展开</span></summary>
-        <p class="lots-note">点选会填入下一处空白，文字可以随时改。</p>
+        <p class="lots-note" data-lot-hint aria-live="polite"></p>
         <div>${ideas.map(([title],i)=>`<button type="button" data-lot-idea="${i}">${esc(title)}</button>`).join('')}</div>
+        <section class="lots-swap" hidden>
+          <b data-swap-prompt role="status"></b>
+          ${examples.slice(0,count).map((_,i)=>`<button type="button" data-lot-replace="${i}"></button>`).join('')}
+          <button type="button" data-swap-cancel>保留原样</button>
+        </section>
       </details>
       <div class="lots-list">
-        ${examples.slice(0,count).map((example,i)=>`<div class="lots-item">
-          <span class="lots-no" aria-hidden="true">0${i+1}</span>
+        ${examples.slice(0,count).map((example,i)=>`<div class="lots-item" tabindex="-1" role="group" aria-label="第 ${i+1} 件拍品">
+          <span class="lots-no">
+            <span aria-hidden="true">0${i+1}</span>
+            <button type="button" data-lot-clear="${i}" aria-label="清空第 ${i+1} 件拍品的标题和说明" hidden>清空</button>
+            <button type="button" data-lot-pick="${i}" aria-label="为第 ${i+1} 件拍品挑选灵感">挑选</button>
+          </span>
           <div>
             <input type="text" required autocomplete="off" data-lot-name="${i}" enterkeyhint="${i<count-1?'next':'done'}" aria-label="第 ${i+1} 件拍品标题，必填，最多 24 字" placeholder="例：${example}">
             <textarea rows="1" autocomplete="off" data-lot-desc="${i}" aria-label="第 ${i+1} 件拍品说明，选填，最多 80 字" placeholder="${i===0?'选填 · 你选餐厅，我来订位':'添加说明（选填）'}"></textarea>
+            <button type="button" data-lot-undo="${i}" hidden></button>
           </div>
         </div>`).join('')}
       </div>`:''}
@@ -198,14 +210,23 @@ function editor(s){
     </div>
   </section>`
   const target=find(s,'#ready')
+  const picker=find(s,'.lots-ideas'),swap=find(s,'.lots-swap')
   const rows=initial.map((r,i)=>{
     const name=find(s,'[data-lot-name="'+i+'"]'),desc=find(s,'[data-lot-desc="'+i+'"]')
     name.value=r.name;desc.value=r.desc
-    return {name,desc}
+    const item=name.closest('.lots-item')
+    return {name,desc,item,clear:item.querySelector('[data-lot-clear]'),pick:item.querySelector('[data-lot-pick]'),
+      undo:item.querySelector('[data-lot-undo]'),replace:find(s,'[data-lot-replace="'+i+'"]')}
   })
   const raw=()=>rows.map(({name,desc})=>({name:name.value,desc:desc.value}))
   const persist=()=>saveDraft(s.key,[...raw(),...draft.slice(count)])
-  let saved=true
+  let saved=true,preferred=null,pendingIdea=null
+  const empty=row=>!text(row.name.value)&&!text(row.desc.value)
+  const nextSlot=()=>preferred&&empty(preferred)?preferred:rows.find(empty)
+  function cancelPick(){
+    preferred=null;pendingIdea=null
+    if(swap)swap.hidden=true
+  }
   function fit(field){
     field.style.height='auto'
     field.style.height=Math.max(32,field.scrollHeight)+'px'
@@ -215,7 +236,7 @@ function editor(s){
     const seen=new Map(), filled=lots.filter(l=>l.name).length
     let issue=''
     for(const [i,lot] of lots.entries()){
-      const id=lot.name.toLowerCase().replace(/\s/gu,'')
+      const id=titleKey(lot.name)
       const duplicate=!!id&&seen.has(id)
       const longTitle=[...lot.name].length>24, longDesc=[...lot.desc].length>80
       if(duplicate)issue||=`第 ${i+1} 件和第 ${seen.get(id)+1} 件同名，请换个标题。`
@@ -228,7 +249,7 @@ function editor(s){
     }
     return {lots,filled,issue}
   }
-  function edit(e){
+  function edit(e,row){
     if(e.target.tagName==='TEXTAREA')fit(e.target)
     if(e.isComposing||s.busy)return
     const limit=e.target.tagName==='TEXTAREA'?80:24
@@ -236,32 +257,70 @@ function editor(s){
       e.target.value=[...e.target.value].slice(0,limit).join('')
       s.ctx.toast(`最多可写 ${limit} 字`)
     }
+    cancelPick()
+    row.previous=null
     saved=persist();s.update()
   }
-  rows.forEach(({name,desc},i)=>{
+  function locate(row){
+    // Show the result without opening the on-screen keyboard.
+    row.item.focus({preventScroll:true})
+    row.item.scrollIntoView({block:'nearest'})
+  }
+  function write(row,[name,desc],undoLabel){
+    row.previous=undoLabel?[row.name.value,row.desc.value]:null
+    row.undo.textContent=undoLabel||''
+    row.name.value=name;row.desc.value=desc
+    fit(row.desc)
+    cancelPick()
+    saved=persist();s.update()
+    if(!nextSlot())picker.open=false
+    locate(row)
+  }
+  on(s,picker,'toggle',()=>{if(!picker.open){cancelPick();s.update()}})
+  on(s,'[data-swap-cancel]','click',()=>{cancelPick();s.update();picker.querySelector('summary').focus()})
+  rows.forEach((row,i)=>{
+    const {name,desc,clear,pick,undo,replace}=row
     fit(desc)
+    on(s,clear,'click',()=>{if(!s.busy)write(row,['',''],'撤销清空')})
+    on(s,undo,'click',()=>{if(!s.busy&&row.previous)write(row,row.previous)})
+    on(s,pick,'click',()=>{
+      if(s.busy)return
+      cancelPick();preferred=row;picker.open=true;s.update()
+      picker.querySelector('summary').focus({preventScroll:true})
+      picker.scrollIntoView({block:'start'})
+    })
+    on(s,replace,'click',()=>{if(!s.busy&&pendingIdea)write(row,pendingIdea,'撤销替换')})
     on(s,name,'keydown',e=>{
       if(e.key==='Enter'&&!e.isComposing){e.preventDefault();(rows[i+1]?.name||desc).focus()}
     })
     for(const field of [name,desc]){
-      on(s,field,'input',edit)
-      on(s,field,'compositionend',edit)
+      on(s,field,'input',e=>edit(e,row))
+      on(s,field,'compositionend',e=>edit(e,row))
     }
   })
   const buttons=s.root.querySelectorAll('[data-lot-idea]')
   buttons.forEach((button,i)=>on(s,button,'click',()=>{
     if(s.busy)return
-    const row=rows.find(r=>!text(r.name.value))
-    if(!row){s.ctx.toast('标题都填好啦，清空一个标题后再挑选');return}
-    row.name.value=ideas[i][0]
-    if(!text(row.desc.value))row.desc.value=ideas[i][1]
-    fit(row.desc)
-    saved=persist();s.update()
-    if(!rows.some(r=>!text(r.name.value)))find(s,'.lots-ideas').open=false
+    const idea=ideas[i]
+    const existing=rows.find(r=>titleKey(r.name.value)===titleKey(idea[0]))
+    if(existing){
+      cancelPick();s.update();locate(existing)
+      s.ctx.toast('已在第 '+(rows.indexOf(existing)+1)+' 件，可直接修改或清空')
+      return
+    }
+    const row=nextSlot()
+    if(row)return write(row,idea)
+    pendingIdea=idea
+    label(s,'[data-swap-prompt]','没有空位了。用「'+idea[0]+'」替换哪一件？')
+    rows.forEach((r,j)=>{r.replace.textContent='第 '+(j+1)+' 件 · '+(text(r.name.value)||'仅有说明：'+text(r.desc.value))})
+    swap.hidden=false;s.update()
+    swap.querySelector('button').focus({preventScroll:true})
+    swap.scrollIntoView({block:'nearest'})
   }))
   const review=()=>{if(!s.busy&&!s.ctx.game.ready.some(Boolean))s.ctx.review()}
   if(host){on(s,'#reviewQuestions','click',review);on(s,'#lotsReviewHint','click',review)}
   on(s,target,'click',()=>{
+    if(pendingIdea)return
     const {lots,filled,issue}=inspect()
     if(legacy&&host&&!s.ctx.reviewed&&!s.ctx.game.ready.some(Boolean))return review()
     if(issue||filled!==count){s.ctx.toast(issue||'请把 '+count+' 件拍品的标题填好');return}
@@ -270,13 +329,22 @@ function editor(s){
   s.update=()=>{
     const {filled,issue}=inspect()
     const pending=legacy&&host&&!s.ctx.reviewed&&!s.ctx.game.ready.some(Boolean), offline=s.ctx.online===false
-    const used=rows.map(r=>text(r.name.value))
+    const used=rows.map(r=>titleKey(r.name.value))
+    const slot=nextSlot()
+    label(s,'[data-lot-hint]',slot?'点一个灵感填入第 '+(rows.indexOf(slot)+1)+' 件。再点已选项可定位修改。':'点新灵感可选择替换哪一件。点已选项可定位修改。')
     buttons.forEach((b,i)=>{
-      const chosen=used.includes(ideas[i][0])
-      b.disabled=s.busy||chosen
+      const chosen=used.includes(titleKey(ideas[i][0]))
+      b.disabled=s.busy
+      b.setAttribute('aria-pressed',String(chosen))
       b.classList.toggle('chosen',chosen)
     })
-    for(const row of rows)row.name.readOnly=row.desc.readOnly=s.busy
+    for(const row of rows){
+      row.name.readOnly=row.desc.readOnly=s.busy
+      row.clear.disabled=row.pick.disabled=row.undo.disabled=row.replace.disabled=s.busy
+      row.clear.hidden=empty(row)
+      row.pick.hidden=!row.clear.hidden
+      row.undo.hidden=!row.previous
+    }
     label(s,'[data-filled]',filled+' / '+count)
     updateSummary(s)
     label(s,'[data-issue]',issue)
@@ -290,7 +358,7 @@ function editor(s){
       label(s,'[data-review-note]',pending?'开场前需要你确认':'本局题库已确认')
       find(s,'#lotsReviewHint').hidden=!pending
     }
-    target.disabled=s.busy||pending||filled!==count||!!issue||offline
+    target.disabled=s.busy||pending||!!pendingIdea||filled!==count||!!issue||offline
     label(s,'#ready span',s.busy?'正在提交…':action)
   }
 }

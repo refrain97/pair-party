@@ -32,15 +32,24 @@
 .lots-partner:before{content:'';width:8px;height:8px;border-radius:50%;flex:none;background:var(--mint);border:1.4px solid var(--ink)}
 .lots-note,.lots-issue{font-size:13px;color:var(--lot-muted)}
 .lots-list{margin:12px 0 15px;background:#fff;overflow:hidden;border:2px solid var(--ink);border-radius:16px}
-.lots-item{display:grid;grid-template-columns:49px minmax(0,1fr);align-items:stretch}
+.lots-item{display:grid;grid-template-columns:54px minmax(0,1fr);align-items:stretch;scroll-margin-block:15px 80px}
 .lots-item+.lots-item{border-top:var(--lot-line)}
 .lots-item>div{min-width:0;padding:4px 11px}
 .lots-item:focus-within{background:#fffbee;box-shadow:inset 0 0 0 2px var(--yellow)}
 .lots-item:focus-within .lots-no{background:#ffdf85}
 .lots-no{
-  display:grid;place-items:center;font:900 italic 18px/1 system-ui;
+  display:flex;align-items:center;justify-content:center;flex-direction:column;
+  padding-top:9px;font:900 italic 18px/1 system-ui;
   background:#fff2ca;border-right:var(--lot-line);font-variant-numeric:tabular-nums;
 }
+.lots-no button,.lots-item [data-lot-undo]{
+  color:#304e91;font:800 13px/1.25 system-ui,sans-serif;min-height:44px;min-width:44px
+}
+.lots-no button{width:100%}
+.lots-no [data-lot-clear]{color:#9c3328}
+.lots-no button:active{background:#0000000b}
+.lots-no button:focus-visible{outline-offset:-4px}
+.lots-item [data-lot-undo]{padding:0 6px;text-decoration:underline;text-underline-offset:3px}
 .lots-item.lots-invalid .lots-no{background:#ffcdc0}
 .lots-item input,.lots-item textarea{
   display:block;min-width:0;width:100%;margin:0;padding:6px 3px;border:0;background:transparent;
@@ -72,7 +81,7 @@
   .lots-review{padding:9px 11px}
   .lots-topline{margin-top:14px}
   .lots-partner{font-size:12px;gap:5px}
-  .lots-item{grid-template-columns:38px minmax(0,1fr)}
+  .lots-item{grid-template-columns:48px minmax(0,1fr)}
   .lots-item>div{padding:3px 7px}
   .lots-item textarea{font-size:16px}
   .lots-item textarea::placeholder{font-size:13px}
@@ -83,7 +92,6 @@
   .lots-hero>svg{width:49px;height:49px}
   .lots-hero h2{font-size:18px}
   .lots-review button{padding-inline:7px;font-size:13px;gap:5px}
-  .lots-item{grid-template-columns:34px minmax(0,1fr)}
   .lots-item input::placeholder{font-size:14px}
 }
 .lots-rules{border-bottom:var(--lot-line);padding-bottom:12px}
@@ -97,6 +105,7 @@
 }
 .lots-games b{white-space:nowrap;font-size:12px;color:#76502a}
 .lots-rules p{margin-top:8px}
+.lots-rules .lots-note span{display:inline-block;margin-right:5px}
 .lots-status{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}
 .lots-status span{
   text-align:center;font-weight:800;font-size:13px;background:#efeef5;padding:7px;
@@ -114,6 +123,16 @@
 .lots-ideas button{border:1.5px solid #516a99;border-radius:16px;padding:6px 9px;color:#324775;background:#fff;font-size:13px;line-height:1.3}
 .lots-ideas button.chosen{background:#c3f7dc;opacity:1;color:var(--ink);border-color:var(--ink)}
 .lots-ideas button.chosen:before{content:"✓ "}
+.lots-ideas,.lots-swap{scroll-margin-block:14px}
+.lots-swap{
+  display:grid;gap:6px;margin-top:12px;border-top:1px dashed #96a8c6;padding-top:11px;
+  font-size:14px
+}
+.lots-ideas .lots-swap button{
+  width:100%;min-width:0;min-height:44px;text-align:left;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;border-radius:10px;font-size:14px
+}
+.lots-ideas .lots-swap [data-swap-cancel]{text-align:center;background:none;border-color:transparent}
 .lots-sealed .lots-rules+.lots-status{margin-bottom:16px}
 @media(max-width:530px){
   .lots-games{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -121,5 +140,5 @@
   .lots-games b{font-size:11px}
   .lots-rules .lots-note{font-size:11px}
   .lots-ideas{padding:9px}
-  .lots-ideas button{font-size:12px;padding:7px 9px}
+  .lots-ideas button{font-size:13px;padding:7px 9px;min-height:38px}
 }
