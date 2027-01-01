@@ -1,6 +1,6 @@
 // Read-only archive export. The cloud client can only request revealed rounds.
 // Never log request bodies, network errors, credentials or server diagnostics.
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {readFile,mkdir,chmod,lstat,writeFile,rename,rm} from 'node:fs/promises';
@@ -71,20 +71,27 @@ async function ticket(path) {
   return readFile(path,'utf8');
 }
 async function cloudSource(path,read,request) {
-  let code,hostKey;
+  let code,hostKey,endpoint=API;
   try {
     const key=JSON.parse(await read(path));
-    code=key.PAIR_CODE.trim();
-    hostKey=key.PAIR_HOST.trim();
+    if(key.LIVE_CODE){
+      if(!/^PL[A-HJ-NP-Z2-9]{18}$/.test(key.LIVE_CODE))throw new Error();
+      code=createHash('sha256').update('pair/live/v1/name/'+key.LIVE_CODE).digest('hex').slice(0,20).toUpperCase();
+      hostKey=key.LIVE_HOST.trim();
+      endpoint='https://pair-party-r97-live.vercel.app/api/live';
+    }else{
+      code=key.PAIR_CODE.trim();
+      hostKey=key.PAIR_HOST.trim();
+    }
     if(!/^[A-Z0-9]{20}$/.test(code) || !/^[a-zA-Z0-9]{32}$/.test(hostKey)) throw new Error();
-  } catch {throw new Error('无法读取房主票，请用 --key-file 指定包含 PAIR_CODE 和 PAIR_HOST 的本地 JSON 文件');}
+  } catch {throw new Error('无法读取房主票，请用 --key-file 指定包含云房编号和房主凭证的本地 JSON 文件');}
   // The API requires a syntactically valid device even for read-only owner access.
   // A fresh ID never takes a player's seat, because we never call join.
   const device=randomBytes(16).toString('hex');
   async function archive(startAt) {
     let response;
     try {
-      response=await request(API,{method:'POST',headers:{'Content-Type':'application/json'},
+      response=await request(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({op:'archive',side:0,code,hostKey,device,startAt}),
         cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(25000)});
     } catch {throw new Error('暂时无法连接云房间，请稍后再试');}
