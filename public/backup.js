@@ -1,4 +1,4 @@
-import {stageOrder} from '../engine.mjs?v=7'
+import {stageOrder} from '../engine.mjs?v=8'
 // Optional archive transport. Credentials are supplied per call, never stored or
 // serialized here. Requests can't follow redirects or use an arbitrary repository.
 export const DATA_REPO = 'refrain97/pair-party-data';

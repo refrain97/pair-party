@@ -1,8 +1,8 @@
-import {copyState,act,newGame,view} from '../engine.mjs?v=7'
+import {copyState,act,newGame,view} from '../engine.mjs?v=8'
 import {connect,secret} from './wire.js?v=6'
 import {relay} from './relay.js?v=6'
-import {saveRoom,saveReel} from './db.js?v=5'
-import {archiveOnly} from './backup.js?v=7'
+import {saveRoom,saveReel} from './db.js?v=8'
+import {archiveOnly} from './backup.js?v=8'
 
 export const API='https://pair-party-r97.vercel.app/api/room'
 // Both origins are production domains of the same project and use the same store.

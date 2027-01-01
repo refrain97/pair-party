@@ -1,8 +1,8 @@
-import { paintStroke, hoopSvg } from './play.js?v=7'
+import { paintStroke, hoopSvg } from './play.js?v=8'
 import { zipSync, strToU8 } from './fflate.js'
-import { archiveOnly } from './backup.js?v=7'
+import { archiveOnly } from './backup.js?v=8'
 import { memoryTile, tileName } from './tiles.js?v=4'
-import { stageOrder } from '../engine.mjs?v=7'
+import { stageOrder } from '../engine.mjs?v=8'
 
 const TITLES = ['你画我猜', '盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会', '默契刻度', '同词挑战', '心跳停表']
 const PAIR = [0, 1]

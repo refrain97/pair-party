@@ -1,10 +1,10 @@
-import {copyState,catalog,checkPlan,stageOrder} from '../engine.mjs?v=7'
+import {copyState,catalog,checkPlan,stageOrder} from '../engine.mjs?v=8'
 import {icon} from './icons.js'
 import {art} from './art.js?v=7'
 import {memoryTile,validPhoto} from './tiles.js?v=4'
 
 const bank=catalog()
-const remote=location.pathname.endsWith('/together.html')
+const remote=/\/(together|live)\.html$/.test(location.pathname)
 const exclusive=remote||location.pathname.endsWith('/private.html')
 const key='pair-review-v3.'+(remote?'remote':exclusive?'private':'public')
 const ids=a=>a.map((_,i)=>i)
@@ -255,7 +255,7 @@ export function reviewDialog(box,{initial,onConfirm,close,toast,album=[],live=fa
    <div class="rev-tip"><span>展示和干扰各 ${r.memorySize} 张，${exclusive?"多轮优先展示看得少的实拍。":"每轮重新抽取。"}</span><button class="mini" data-action="clearThings">清空全部</button></div>
    <div class="item-switch">${pics.length?'<button data-action="photoOnly">只用新疆实拍</button>':''}${exclusive?'<button data-action="travelOnly">只用旅行插画</button>':''}<button data-action="plainOnly">只用小物件</button></div>
    ${pics.length>=32?'<button class="photo-challenge" data-action="hardPhotos"><b>实拍挑战</b><span>15 秒记 16 张，从 32 张中找回</span><strong id="challengeState">启用 ›</strong></button>':''}
-   ${exclusive?(pics.length?'<p class="rev-tip">选中的实拍缩略图会同步给已获准的搭档，回忆册在本机显示。</p>':'<p class="rev-tip">房主从专属票入场后可选新疆实拍。</p>')+group(pics,'新疆九日 · 实拍')+group(travel,'旅途插画'):''}
+   ${exclusive?(pics.length?'<p class="rev-tip">选中的实拍缩略图会同步给已获准的搭档，回忆册在本机显示。</p>':'<p class="rev-tip">想选新疆实拍？请用含相册的完整房主票重新进入。</p>')+group(pics,'新疆九日 · 实拍')+group(travel,'旅途插画'):''}
    ${group(plain,'随身小物')}`
  }
  function load(reset=true){

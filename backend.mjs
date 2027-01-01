@@ -63,7 +63,7 @@ function validPhotos(photos) {
     photos.every(p => typeof p === 'string' && p.length <= 7200 &&
       /^data:image\/jpeg;base64,[a-zA-Z0-9+/]+={0,2}$/.test(p))
 }
-function checkReview(review, secrets) {
+function checkReview(review, secrets, live) {
   if (Array.isArray(review?.customWords)) {
     for (const item of review.customWords) {
       ensureArchivable(item?.word, secrets)
@@ -71,6 +71,12 @@ function checkReview(review, secrets) {
     }
   }
   if (review?.photos !== undefined) {
+    if (live) {
+      const refs = review.photos
+      requireThat(Array.isArray(refs) && refs.length <= 40 && new Set(refs).size === refs.length &&
+        refs.every(live.validImage), 400, '请选择相册内的照片')
+      return
+    }
     requireThat(validPhotos(review.photos), 400, '请最多选择 40 张压缩后的 JPEG 照片')
   }
 }
@@ -102,6 +108,7 @@ function project({ room, tag }, request, now) {
     : digest(pending.requestId + '|' + device)
   if (op === 'sync' && etag === revision) return { unchanged: true, serverTime: now }
   const out = { side, accepted, serverTime: now, etag: revision,
+    ...(room.revision ? {revision:room.revision} : {}),
     names: accepted ? room.members.map(m => m?.name || '') : ['', pending.name],
     pending: pending && side === 0 ? { name: pending.name, requestId: pending.requestId } : null }
   if (accepted) {
@@ -180,7 +187,7 @@ function update(room, request, now) {
     requireThat(action && typeof action.type === 'string' &&
       ['phase', 'stage', 'round'].every(k => action[k] === room.game[k]),
       409, '对局已进入下一步，请刷新后继续')
-    try { act(room.game, side, action, now) }
+    try { act(room.game, side, action, now, request.validImage) }
     catch (err) {
       // Only deliberate engine validation messages are suitable for the UI.
       if (err.constructor === Error) throw new Problem(409, err.message)
@@ -192,10 +199,10 @@ function update(room, request, now) {
   return true
 }
 
-export function createRoomApi(blob, env = process.env, clock = Date.now) {
+export function createRoomApi(blob, env = process.env, clock = Date.now, live = null) {
   const code = env.PAIR_CODE?.trim()
   const hostKey = env.PAIR_HOST?.trim()
-  const prefix = 'pair-party/v1/' + digest('room/' + code)
+  const prefix = (live ? 'pair-party/live/v1/' : 'pair-party/v1/') + digest('room/' + code)
   const path = prefix + '.json'
   const archivePath = startAt => prefix + '/archives/' + startAt + '.json'
   let cached, reading
@@ -307,6 +314,7 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
         version: 1, members: [null, null], pending: null, recent: [[], []], game: newGame(now)
       }
       if (!update(room, request, now)) return project(prev, request, now)
+      if (live) room.revision = (room.revision || 0) + 1
       if (op === 'restart') await saveFinished(prev.room, room)
       let written
       try {
@@ -328,7 +336,38 @@ export function createRoomApi(blob, env = process.env, clock = Date.now) {
     throw new Problem(409, '两人同时操作，请稍后重试')
   }
 
-  return httpApi(blob, env, execute, clock, { code, hostKey })
+  return httpApi(blob, env, execute, clock, { code, hostKey, live })
+}
+
+// Each provisioned room has a separate state object, archive and cache.
+// The join code itself and the album key never need to be sent to this API.
+// Only one-based indices are stored with a game, never the photographs.
+export function createLiveApi(blob, env = process.env, clock = Date.now, images = []) {
+  let config = []
+  try { config = JSON.parse(env.LIVE_ROOMS || '[]') } catch {}
+  const rooms = new Map()
+  for (const item of Array.isArray(config) ? config : []) {
+    if (!/^[A-F0-9]{20}$/.test(item?.id || '') || !isKey(item?.owner)) continue
+    const allowed = item.album === true ? images : []
+    const live = { until:item.until, images:allowed, validImage:i=>Number.isInteger(i) &&
+      i > 0 && i <= 40 && typeof allowed[i-1] === 'string' && !!allowed[i-1] }
+    const api = createRoomApi(blob,{...env, PAIR_CODE:item.id, PAIR_HOST:item.owner},clock,live)
+    rooms.set(item.id,api)
+  }
+  // Keep CORS headers and the normal size/JSON checks for invalid tickets.
+  const denied = httpApi(blob,env,async()=>{},clock,{invalid:true})
+  return async function liveEndpoint(req,res) {
+    let code
+    if (req.method === 'POST') {
+      try {
+        const body = req.body
+        if (typeof body === 'string' || Buffer.isBuffer(body)) {
+          if (body.length <= PRIVATE_CONFIG_BODY) code = JSON.parse(String(body))?.code
+        } else code = body?.code
+      } catch {}
+    }
+    return (rooms.get(code) || denied)(req,res)
+  }
 }
 
 const QUICK_HOURS = 24 * 3600 * 1000
@@ -473,6 +512,7 @@ function httpApi(blob, env, execute, clock, dedicated) {
       requireThat(dedicated || origin, 403, '请从游戏页面进入')
       if (origin !== undefined) {
         const hosts = ['refrain97.github.io', 'pair-party-r97.vercel.app', 'pair-party-r97-sync.vercel.app',
+          ...(dedicated?.live || dedicated?.invalid ? ['pair-party-r97-live.vercel.app','pair-party-r97-resume.vercel.app'] : []),
           req.headers.host, env.VERCEL_URL, env.VERCEL_PROJECT_PRODUCTION_URL]
         requireThat(hosts.some(host => host && origin === 'https://' + host), 403, '请从游戏页面进入')
         res.setHeader('Access-Control-Allow-Origin', origin)
@@ -484,6 +524,12 @@ function httpApi(blob, env, execute, clock, dedicated) {
       res.setHeader('Allow', 'POST, OPTIONS')
       requireThat(req.method === 'POST', 405, '请使用 POST')
       const body = readBody(req, dedicated ? PRIVATE_CONFIG_BODY : QUICK_CONFIG_BODY)
+      requireThat(!dedicated?.invalid, 403, '请从独立联机版的专属入口进入')
+      const live = dedicated?.live
+      if (live) {
+        requireThat(!live.until || clock() < live.until, 403, '测试房间已关闭')
+        requireThat(body.op !== 'album', 403, '请从房主入口在本机解锁相册')
+      }
       const code = dedicated ? dedicated.code : body.code
       if (dedicated) {
         requireThat(/^[A-Z0-9]{20}$/.test(code || '') && isKey(dedicated.hostKey), 503, '房间尚未配置')
@@ -503,7 +549,7 @@ function httpApi(blob, env, execute, clock, dedicated) {
       const secrets = [code, body.device, ...(dedicated ? [dedicated.hostKey] : [])]
       if (body.op === 'join') ensureArchivable(body.name, secrets)
       if (body.op === 'action' && body.action?.type === 'guess') ensureArchivable(body.action.text, secrets)
-      if (body.op === 'action' && body.action?.type === 'configure') checkReview(body.action.review, secrets)
+      if (body.op === 'action' && body.action?.type === 'configure') checkReview(body.action.review, secrets, live)
       if (body.op === 'action' && body.action?.type === 'ready' && Array.isArray(body.action.lots)) {
         for (const lot of body.action.lots) {
           ensureArchivable(lot?.name, secrets)
@@ -512,9 +558,15 @@ function httpApi(blob, env, execute, clock, dedicated) {
       }
       const result = await execute({
         op: body.op, side: body.side, host, code, device: digest('device/' + body.device),
-        name: body.name, requestId: body.requestId, id: body.id, action: body.action,
+        name: body.name, requestId: body.requestId, id: body.id, action: body.action, validImage: live?.validImage,
         startAt: body.startAt, since: body.since, etag: body.op === 'sync' ? body.etag : undefined
       })
+      if (live && result.game?.photos) {
+        result.game.photos = result.game.photos.map(slot => {
+          requireThat(live.validImage(slot),503,'请稍后再加载相册')
+          return {slot, sealed:live.images[slot-1]}
+        })
+      }
       reply(200, result)
     } catch (err) {
       if (err instanceof Problem) {

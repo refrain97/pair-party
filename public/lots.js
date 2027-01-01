@@ -21,7 +21,7 @@ const ideas=[
   ['双人旅行明信片','你选一段旅行回忆，我把它画成明信片送给你。'],
   ['今天只听你说','我留出半小时认真听你讲，先不出主意。']
 ]
-const titles=['你画我猜',/\/(private|together)\.html$/.test(globalThis.location?.pathname)?'主题盲画':'盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会','默契刻度','同词挑战','心跳停表']
+const titles=['你画我猜',/\/(private|together|live)\.html$/.test(globalThis.location?.pathname)?'主题盲画':'盲画肖像','记忆橱窗','转圈投篮','同伙口供','爱情拍卖会','默契刻度','同词挑战','心跳停表']
 const text=x=>String(x??'').normalize('NFKC').replace(/[\r\n\t\u2028\u2029]+/g,' ').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu,'').trim()
 const titleKey=name=>text(name).toLowerCase().replace(/\s/gu,'')
 const esc=value=>String(value??'').replace(/[&<>"']/g,x=>(
@@ -73,7 +73,7 @@ function updateSummary(s){
     const flag=game.ready[i]
     const node=find(s,'[data-seat="'+i+'"]')
     node.classList.toggle('sealed',flag)
-    const status=flag?(s.count?'已封存':'已准备'):(s.count?'填写中':'待准备')
+    const status=flag?(s.count?'已封存':'已准备'):(s.count?'未封存':'待准备')
     label(s,'[data-seat="'+i+'"]',(i===side?'我':names[i]||'搭档')+' · '+status)
   }
   const review=find(s,'#reviewQuestions')
@@ -96,7 +96,7 @@ export function destroyLots(){
   active=null
 }
 export function renderLots(root,ctx){
-  const scope=globalThis.location?.pathname?.endsWith('/together.html')?'remote:':globalThis.location?.pathname?.endsWith('/private.html')?'private:':''
+  const scope=globalThis.location?.pathname?.endsWith('/live.html')?'live:':globalThis.location?.pathname?.endsWith('/together.html')?'remote:':globalThis.location?.pathname?.endsWith('/private.html')?'private:':''
   const key='pair-party:lot-draft:v1:'+scope+ctx.game.startAt+':'+ctx.side
   const sealed=!!ctx.game.ready[ctx.side]
   const count=ctx.game.rules?ctx.game.rules.rounds[5]/2:5

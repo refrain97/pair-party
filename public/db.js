@@ -1,4 +1,4 @@
-const remote=globalThis.location?.pathname?.endsWith('/together.html')
+const remote=/\/(together|live)\.html$/.test(globalThis.location?.pathname)
 const exclusive=remote||globalThis.location?.pathname?.endsWith('/private.html')
 const db=new Promise((resolve,reject)=>{
   const r=indexedDB.open(remote?'pair-party:remote-v1':'pair-party:v1',2)
@@ -45,7 +45,14 @@ export async function query(table,method,...args){
   })
 }
 export const roomBy=code=>query('rooms','get',code)
-export const saveRoom=room=>query('rooms','put',room,room.code)
+export const saveRoom=room=>{
+  // Bind the device once. The live host credential must never enter IndexedDB.
+  if(room.mode==='live'&&room.hostKey){
+    const {hostKey,...record}=room
+    return query('rooms','put',record,room.code)
+  }
+  return query('rooms','put',room,room.code)
+}
 export const saveReel=({game,names})=>query('reels','put',{game,names,id:game.startAt,startedAt:game.startAt,endedAt:game.endedAt||null},game.startAt)
 export const reels=async()=> (await query('reels','getAll')).reverse()
 

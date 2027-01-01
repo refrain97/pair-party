@@ -3,8 +3,9 @@ import {memoryTile} from './tiles.js?v=4';
 // update the parts that changed, so painting, aiming and typing stay local.
 const inks = ['#24284a', '#f45642', '#eda21c', '#309b79', '#4774da', '#a45cbc'];
 const brushes = [4, 9, 18];
-const privatePage=/\/(private|together)\.html$/.test(globalThis.location?.pathname);
-import {stageOrder} from '../engine.mjs?v=7';
+const livePage=globalThis.location?.pathname?.endsWith('/live.html');
+const privatePage=livePage||/\/(private|together)\.html$/.test(globalThis.location?.pathname);
+import {stageOrder} from '../engine.mjs?v=8';
 const stages = ['你画我猜', privatePage?'主题盲画':'盲画肖像', '记忆橱窗', '转圈投篮', '同伙口供', '爱情拍卖会', '默契刻度', '同词挑战', '心跳停表'];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, s => (
   {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[s]
@@ -64,6 +65,33 @@ const wait = (s, label, detail='') => `
   </div>`;
 let live = null;
 
+// One small, tab-local entry per seat. Drafts are never replayed as actions.
+// A newly confirmed answer, another turn or a different game retires the entry.
+const draftKey=s=>'pair-live-draft-v1/'+self(s);
+function saveDraft(s,value){
+  if(!livePage||s.signal.aborted)return;
+  try{
+    if(value==null)sessionStorage.removeItem(draftKey(s));
+    else sessionStorage.setItem(draftKey(s),JSON.stringify({id:s.id,value}));
+  }catch{} // Storage is optional. Keep the current controls usable.
+}
+function restoreDraft(s,editable){
+  if(!livePage)return;
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(draftKey(s)));
+    if(editable&&saved?.id===s.id)return saved.value;
+  }catch{}
+  saveDraft(s,null);
+}
+function rememberText(s,input,extra={}){
+  if(!livePage)return;
+  const text=input.value;
+  // A pasted invitation or access token must not become a saved answer.
+  const compact=text.normalize('NFKC').replace(/[\s\p{Cf}-]/gu,'');
+  const sensitive=/(?:https?:|#(?:host|join|owner)|(?:album|owner)=|github_pat_|gh[oprsu]_|[a-z\d_]{20})/i.test(compact);
+  saveDraft(s,text&&!sensitive?{text,...extra}:null);
+}
+
 export function destroyPlay(){
   if(!live) return;
   live.controller.abort();
@@ -108,6 +136,7 @@ export function renderPlay(root,ctx){
   destroyPlay();
   const controller=new AbortController();
   const s=live={id,root,ctx,controller,signal:controller.signal};
+  s.draft=restoreDraft(s,g.phase==='play'&&!submitted);
   if(g.phase==='result') result(s);
   else if(submitted) locked(s);
   else [drawGame,drawGame,memory,basket,alibi,auction,partnerRound,partnerRound,partnerRound][g.stage](s);
@@ -257,6 +286,7 @@ function drawGame(s){
     if(drawing&&online()&&queue.length&&!flushing)flush();
     if(blind) patch(s,'other',status(s));
     else guesses(s);
+    s.checkGuess?.();
   };
   function confirmAction(message, text, action){
     const box=el(s,'confirm');
@@ -273,12 +303,24 @@ function drawGame(s){
   on(s,'skip',()=>confirmAction('确定一起结束这轮猜词？','揭晓答案','skip'));
   if(!drawing){
     const input=el(s,'guessText');
+    if(typeof s.draft?.text==='string'&&s.draft.text.length<=input.maxLength&&
+      Number.isInteger(s.draft.count)&&s.draft.count===c.guesses.length)input.value=s.draft.text;
+    let count=c.guesses.length;
+    bind(s,input,'input',()=>rememberText(s,input,{count}));
+    if(livePage)s.checkGuess=()=>{
+      const list=current(s).guesses;
+      if(list.length<=count)return;
+      const text=input.value.normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu,'').trim();
+      if(list.slice(count).some(guess=>guess.text===text))input.value='';
+      count=list.length;
+      rememberText(s,input,{count});
+    };
     bind(s,'guessForm','submit',e=>{
       e.preventDefault();
       const text=input.value.trim();
       if([...text].length>24){s.ctx.toast('猜测最多 24 个字');return;}
       if(text) send(s,{type:'guess',text},'guessButton',()=>{
-        if(input.value.trim()===text)input.value='';
+        if(input.value.trim()===text){input.value='';saveDraft(s,null);}
       });
     });
     return;
@@ -451,10 +493,13 @@ function memory(s){
   }
   function choose(){
     const options=current(s).options;
+    const selected=s.draft?.picks;
+    if(Array.isArray(selected)&&selected.length<=size&&
+      selected.every(i=>Number.isInteger(i)&&i>=0&&i<options.length))selected.forEach(i=>picks.add(i));
     body(s,`<section class="panel pg-pad pg-memory${layout}">
       ${promptBar(s,tag(roundLabel(s),'yellow'),`<strong>找出刚才的 ${size} 张图</strong>`,'点一下选中，再点取消。每张 +2，交卷另得 4 枚。')}
       <div class="pg-shelf pg-pick pg-grid-${cols(options.length)}">${options.map((it,i)=>`
-       <button type="button" aria-pressed="false" data-choice="${i}">${memoryTile(it,s.ctx.game.startAt)}</button>`).join('')}</div>
+       <button type="button" aria-pressed="${picks.has(i)}" data-choice="${i}">${memoryTile(it,s.ctx.game.startAt)}</button>`).join('')}</div>
       <div class="pg-line pg-memory-submit"><div data-pg="other"></div>${button('submit','交卷')}</div>
     </section>`);
     function show(){
@@ -466,6 +511,7 @@ function memory(s){
       if(picks.has(i))picks.delete(i);
       else if(picks.size===size){s.ctx.toast(`已经选满 ${size} 张，再点一下可以取消`);return;}
       else picks.add(i);
+      saveDraft(s,picks.size?{picks:[...picks]}:null);
       b.setAttribute('aria-pressed',String(picks.has(i)));show();
     }));
     on(s,'submit',()=>send(s,{type:'memory',answers:[...picks].map(i=>options[i])},'submit'));
@@ -485,6 +531,13 @@ function memory(s){
     }
     if(next==='choose')patch(s,'other',status(s));
   };
+  if(livePage){
+    // The reveal deadline is the server's. A suspended tab may miss every
+    // animation frame, so also hide expired cards upon returning to it.
+    const resume=()=>{if(!document.hidden&&phase==='preview')s.update();};
+    bind(s,document,'visibilitychange',resume);
+    bind(s,window,'pageshow',resume);
+  }
 }
 
 // The same illustrated court doubles as the replay stage in the scrapbook.
@@ -545,6 +598,7 @@ function basket(s){
   const rules=s.ctx.game.rules, total=rules?.shots||3;
   const choices=rules?.speeds?.length?rules.speeds:[1];
   let speed=choices.includes(1)?1:choices[0];
+  if(choices.includes(s.draft?.speed))speed=s.draft.speed;
   const note=rules?(choices.length>1?'每球都能换速度，按钮上的金币是命中奖励。':'本轮固定转速，命中奖励见下方。'):'命中一球 +5。';
   body(s,`<section class="panel pg-pad pg-basket">
     ${promptBar(s,tag(roundLabel(s),'yellow'),'<strong>指针转到绿色就投！</strong>',`每人 ${total} 球，指针朝上左右 20° 内按下投篮。投完保底 +5。${note}`)}
@@ -568,6 +622,7 @@ function basket(s){
   controls.forEach(btn=>on(s,btn,()=>{
     if(s.busy||pending||mine().length>=total)return;
     press=null;speed=Number(btn.dataset.speed);
+    saveDraft(s,{speed});
     controls.forEach(b=>b.setAttribute('aria-pressed',String(b===btn)));
   }));
   s.update=()=>{
@@ -595,17 +650,24 @@ function basket(s){
     pending={start:performance.now(),angle:release,speed,hit:release<=20 || release>=340};
     setText(s,'feedback','');s.update();
   });
+  function releaseShot(){
+    press=null;
+    if(!pending)return;
+    const {angle,speed}=pending;
+    pending=null;
+    position=(angle+120)%360;
+    court.innerHTML=hoopSvg(position);needle=court.querySelector('[data-needle]');
+    send(s,{type:'shoot',angle,...(rules?{speed}:{})},'shoot');
+  }
+  if(livePage){
+    bind(s,document,'visibilitychange',()=>{if(document.hidden)releaseShot();});
+    bind(s,window,'pagehide',releaseShot);
+  }
   animate(s,t=>{
     if(pending){
       const p=clamp((t-pending.start)/660,0,1);
       court.innerHTML=hoopSvg(pending.angle,p,pending.hit);
-      if(p>=1){
-        const {angle,speed}=pending;
-        pending=null;
-        position=(angle+120)%360;
-        court.innerHTML=hoopSvg(position);needle=court.querySelector('[data-needle]');
-        send(s,{type:'shoot',angle,...(rules?{speed}:{})},'shoot');
-      }
+      if(p>=1)releaseShot();
     } else if(mine().length<total&&!s.busy){
       a=angle(t);needle.setAttribute('transform',`rotate(${a} 180 153)`);
     }
@@ -617,6 +679,13 @@ function basket(s){
 function alibi(s){
   const c=current(s), answers=Array(c.questions.length).fill(null);
   let page=0;
+  const saved=s.draft?.answers;
+  if(Array.isArray(saved)&&saved.length===answers.length&&saved.every((n,i)=>
+    n===null||Number.isInteger(n)&&n>=0&&n<c.questions[i].options.length)){
+    saved.forEach((n,i)=>answers[i]=n);
+    const at=s.draft.page;
+    if(Number.isInteger(at)&&at>=0&&at<answers.length&&!answers.slice(0,at).includes(null))page=at;
+  }
   body(s,`<section class="panel pg-pad">
     <div class="pg-line">${tag(roundLabel(s)+' · 独立作答','yellow')}<div data-pg="other"></div></div>
     ${c.title?`<h3 class="pg-case-title">${esc(c.title)}</h3>`:''}
@@ -641,11 +710,12 @@ function alibi(s){
     opts.forEach((b,i)=>on(s,b,()=>{
       if(s.busy)return;
       answers[page]=i;
+      saveDraft(s,{answers,page});
       opts.forEach((btn,j)=>btn.setAttribute('aria-pressed',String(i===j)));
       el(s,last?'submit':'nextQuestion').disabled=false;
     }));
-    on(s,'prevQuestion',()=>{if(!s.busy){page--;show();}});
-    on(s,'nextQuestion',()=>{page++;show();});
+    on(s,'prevQuestion',()=>{if(!s.busy){page--;saveDraft(s,{answers,page});show();}});
+    on(s,'nextQuestion',()=>{page++;saveDraft(s,{answers,page});show();});
     on(s,'submit',()=>send(s,{type:'alibi',answers:answers.slice()},'submit'));
   }
   show();
@@ -697,6 +767,8 @@ function auction(s){
     </div>
   </section>`);
   const amount=el(s,'bidText'), range=el(s,'range');
+  const saved=s.draft?.amount;
+  if(Number.isInteger(saved)&&saved>=lower&&saved<=upper)amount.value=String(saved);
   function show(value){
     const valid=Number.isInteger(value)&&value>=lower&&value<=upper;
     range.value=String(valid?value:lower);
@@ -706,8 +778,13 @@ function auction(s){
     if(!seller)el(s,'pass').disabled=!!s.busy;
     setText(s,'bid',valid? (seller?'密封底价 ':'出价 ')+value+' 枚' : '请输入有效金额');
   }
-  const set=n=>{if(!s.busy){amount.value=String(n);show(n);}};
-  bind(s,amount,'input',()=>show(amount.valueAsNumber));
+  const edited=()=>{
+    const n=amount.valueAsNumber;
+    saveDraft(s,Number.isInteger(n)&&n>=lower&&n<=upper?{amount:n}:null);
+    show(n);
+  };
+  const set=n=>{if(!s.busy){amount.value=String(n);edited();}};
+  bind(s,amount,'input',edited);
   bind(s,range,'input',()=>set(range.valueAsNumber));
   on(s,'minus',()=>set(amount.valueAsNumber-1));
   on(s,'plus',()=>set(amount.valueAsNumber+1));
@@ -774,11 +851,15 @@ function partnerRound(s){
   s.update=update;
   if(stage===6){
     const range=el(s,'scale');
-    bind(s,range,'input',update);
-    for(const [key,d] of [['left',-1],['right',1]])on(s,key,()=>{range.value=String(range.valueAsNumber+d);update()});
+    if(Number.isInteger(s.draft?.scale))range.value=String(clamp(s.draft.scale,0,100));
+    const changed=()=>{saveDraft(s,{scale:range.valueAsNumber});update();};
+    bind(s,range,'input',changed);
+    for(const [key,d] of [['left',-1],['right',1]])on(s,key,()=>{range.value=String(range.valueAsNumber+d);changed()});
   }
   if(stage===7){
-    bind(s,'association','input',update);
+    const input=el(s,'association');
+    if(typeof s.draft?.text==='string'&&s.draft.text.length<=input.maxLength)input.value=s.draft.text;
+    bind(s,input,'input',()=>{rememberText(s,input);update();});
     bind(s,'association','keydown',e=>{
       if(e.key==='Enter'&&!e.isComposing){e.preventDefault();lock.click()}
     });
@@ -791,6 +872,7 @@ function partnerRound(s){
   if(stage===8)bind(s,document,'visibilitychange',()=>{
     if(document.hidden&&start!==null)resetClock();
   });
+  if(livePage&&stage===8)bind(s,window,'pagehide',()=>{if(start!==null)resetClock();});
   on(s,'lock',async()=>{
     if(s.busy||s.ctx.online===false)return;
     let answer;

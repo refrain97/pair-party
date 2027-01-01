@@ -1,4 +1,4 @@
-import {Session} from './session.js?v=7'
+import {Session} from './session.js?v=8'
 import {connect,secret} from './wire.js?v=6'
 import {relay} from './relay.js?v=6'
 import {validPhoto} from './tiles.js?v=4'
@@ -6,7 +6,7 @@ import {validPhoto} from './tiles.js?v=4'
 // The URL fragment is read and removed by main.js. Keep only a tab-scoped
 // unlock for reloads. Neither the room record nor invitations contain it.
 let albumKey='', photos
-const keyName='pair-remote-album-v1'
+const keyName=globalThis.location?.pathname?.endsWith('/live.html')?'pair-live-album-v1':'pair-remote-album-v1'
 export function unlock(value){
   if(value&&!/^[a-zA-Z0-9_-]{43}$/.test(value))throw Error('房主链接不完整，请重新打开')
   albumKey=value||''
@@ -20,7 +20,7 @@ export function lock(){
   try{sessionStorage.removeItem(keyName)}catch{}
 }
 export function hasAlbum(){return !!albumKey}
-async function loadAlbum(){
+export async function loadAlbum(){
   if(!albumKey)return []
   if(photos)return photos
   const value=albumKey
@@ -40,11 +40,11 @@ async function loadAlbum(){
   finally{clearTimeout(timer)}
 }
 
-import {roomBy,saveRoom} from './db.js?v=5'
+import {roomBy,saveRoom} from './db.js?v=8'
 
 // A second copy of the same seat must not keep answering the other phone,
 // or replace newer game state with an older tab's autosave.
-function claimSeat(room,onLost){
+export function claimSeat(room,onLost){
   const key='pair-active-v6-'+room.side+'-'+room.code.slice(-12)
   const token=secret()
   let channel,usingStore=false

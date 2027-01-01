@@ -315,7 +315,7 @@ function jpeg(value) {
   return false;
 }
 
-function plan(input) {
+function plan(input, validImage=jpeg) {
   const hasTopics=input?.blindTopics!==undefined;
   const rules=rulesFor(input?.rules,hasTopics);
   const [draws,blind,shelves,,mysteries]=rules.rounds;
@@ -339,7 +339,7 @@ function plan(input) {
   const ids=indices(input.things??(shelves?allPublic:[]),THINGS.length,needed,
     '请为记忆橱窗至少选 '+needed+' 件不同的物品');
   const raw=input.photos??[];
-  check(Array.isArray(raw) && raw.length<=PHOTO_LIMIT && Array.from(raw).every(jpeg),
+  check(Array.isArray(raw) && raw.length<=PHOTO_LIMIT && Array.from(raw).every(validImage),
     '最多上传 '+PHOTO_LIMIT+' 张小尺寸 JPEG，每张压缩后不能超过 7200 字符');
   const photos=[];
   const things=(shelves?ids:[]).map(i=>{
@@ -390,13 +390,13 @@ function schedule(g) {
   delete g.review;
 }
 
-function lobby(g,side,a,now) {
+function lobby(g,side,a,now,validImage) {
   const pending=g.submissions || [null,null];
   const ready=pending.map(Boolean);
   if(a.type==='configure') {
     check(side===0,'只有房主能调整本局玩法');
     check(!ready.some(Boolean),'请双方先撤回封存，再修改玩法');
-    const {review,photos}=plan(a.review);
+    const {review,photos}=plan(a.review,validImage);
     g.version=3;
     g.configured=true;
     g.rules=review.rules;
@@ -706,14 +706,14 @@ function extraRound(g,side,a,now){
 }
 const handlers = [drawing, portrait, memory, shoot, alibi, bid, extraRound, extraRound, extraRound];
 
-export function act(game, side, action, now=Date.now()) {
+export function act(game, side, action, now=Date.now(), validImage) {
   check(integer(side,1), '请先加入房间');
   check(action && typeof action.type === 'string', '没有识别到这个动作');
   for (const k of ['stage','round','phase']) {
     if (Object.hasOwn(action,k)) check(action[k] === game[k], '已经进入下一步，刷新后继续');
   }
   check(game.phase !== 'end', '本局已结束，可到回忆中查看');
-  if (game.phase === 'lobby') return lobby(game,side,action,now);
+  if (game.phase === 'lobby') return lobby(game,side,action,now,validImage);
   if (game.phase !== 'play') {
     check(action.type === 'ready', '等双方准备好再继续');
     if (game.ready[side]) return;
